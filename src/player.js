@@ -3,6 +3,9 @@ import { createConnection } from "net";
 import { setTimeout as delay } from "timers/promises";
 import { EventEmitter } from "events";
 import fs from "fs";
+import os from "os";
+import path from "path";
+import { RealFftAnalyzer } from "./fft.js";
 
 // ── Player event emitter — server.js subscribes for SSE push ──────────────
 export const playerEvents = new EventEmitter();
@@ -10,26 +13,118 @@ playerEvents.setMaxListeners(50);
 
 const IPC_PIPE = process.platform === "win32" ? "\\\\.\\pipe\\copilot-music" : "/tmp/copilot-music.sock";
 
-const YT_CANDIDATES = [
-  "yt-dlp",
-  "yt-dlp.exe",
-  "C:\\Users\\ASUS TUF\\AppData\\Roaming\\Python\\Python313\\Scripts\\yt-dlp.exe",
-  "C:\\Users\\ASUS TUF\\AppData\\Local\\Microsoft\\WinGet\\Packages\\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\\yt-dlp.exe",
-  "C:\\Users\\ASUS TUF\\AppData\\Local\\Microsoft\\WindowsApps\\yt-dlp.exe"
-];
-const MPV_CANDIDATES = [
-  "mpv",
-  "mpv.exe",
-  "C:\\Users\\ASUS TUF\\AppData\\Local\\Microsoft\\WindowsApps\\mpv.exe"
-];
+function buildCandidates(binName) {
+  const isWin = process.platform === "win32";
+  const exe = isWin ? `${binName}.exe` : binName;
+  const candidates = isWin ? [binName, exe] : [binName];
+  const home = os.homedir();
+
+  if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+
+    // WindowsApps & Scoop shims
+    candidates.push(path.join(localAppData, "Microsoft", "WindowsApps", exe));
+    candidates.push(path.join(home, "scoop", "shims", exe));
+
+    if (binName === "yt-dlp") {
+      // Dynamic Python user Scripts directories
+      const pyBase = path.join(appData, "Python");
+      try {
+        if (fs.existsSync(pyBase)) {
+          for (const dir of fs.readdirSync(pyBase)) {
+            if (/^Python\d+$/i.test(dir)) {
+              candidates.push(path.join(pyBase, dir, "Scripts", exe));
+            }
+          }
+        }
+      } catch {}
+
+      // WinGet packages
+      const wingetDir = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+      candidates.push(path.join(wingetDir, "yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe", exe));
+      try {
+        if (fs.existsSync(wingetDir)) {
+          for (const dir of fs.readdirSync(wingetDir)) {
+            if (dir.toLowerCase().startsWith("yt-dlp")) {
+              candidates.push(path.join(wingetDir, dir, exe));
+            }
+          }
+        }
+      } catch {}
+    } else if (binName === "mpv") {
+      const wingetDir = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+      try {
+        if (fs.existsSync(wingetDir)) {
+          for (const dir of fs.readdirSync(wingetDir)) {
+            if (dir.toLowerCase().includes("mpv")) {
+              candidates.push(path.join(wingetDir, dir, exe));
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // Resonance first-run local bin fallback (checked after system PATH & standard installs)
+    candidates.push(path.join(process.cwd(), "bin", exe));
+    candidates.push(path.join(localAppData, "Resonance", "bin", exe));
+  } else {
+    candidates.push(
+      path.join("/usr/local/bin", binName),
+      path.join("/opt/homebrew/bin", binName),
+      path.join("/usr/bin", binName),
+      path.join(home, ".local", "bin", binName)
+    );
+  }
+
+  return [...new Set(candidates)];
+}
+
+const YT_CANDIDATES = buildCandidates("yt-dlp");
+const MPV_CANDIDATES = buildCandidates("mpv");
+
+function pathExists(filePath) {
+  if (fs.existsSync(filePath)) return true;
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findInPathEnv(binName) {
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const dirs = pathEnv.split(path.delimiter).map(d => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
+  for (const dir of dirs) {
+    const full = path.join(dir, binName);
+    if (pathExists(full)) return full;
+  }
+  return null;
+}
 
 function resolveBinary(candidates) {
+  // 1. Instant PATH scan first (avoids slow PyInstaller --version cold-start overhead)
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
+    if (!path.isAbsolute(candidate)) {
+      const found = findInPathEnv(candidate);
+      if (found) return found;
+    }
   }
+  // 2. Fallback to discovered absolute install paths (lstatSync handles WindowsApps aliases)
   for (const candidate of candidates) {
-    const res = spawnSync(candidate, ["--version"], { windowsHide: true, stdio: "ignore" });
-    if (res.status === 0) return candidate;
+    if (path.isAbsolute(candidate) && pathExists(candidate)) {
+      return candidate;
+    }
+  }
+  // 3. Final PATH lookup fallback via where/which
+  const lookupCmd = process.platform === "win32" ? "where" : "which";
+  for (const candidate of candidates) {
+    if (!path.isAbsolute(candidate)) {
+      const res = spawnSync(lookupCmd, [candidate], { windowsHide: true, encoding: "utf8" });
+      const firstLine = (res.stdout || "").split(/\r?\n/).map(s => s.trim()).find(Boolean);
+      if (res.status === 0 && firstLine) return firstLine;
+    }
   }
   return null;
 }
@@ -40,22 +135,446 @@ console.log(`[startup] yt-dlp: ${YT_CMD}`);
 console.log(`[startup] mpv: ${MPV_CMD}`);
 
 const YTSEARCH_MAX = 30;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const EQ_FREQS = [60, 230, 910, 3600, 12000];
+const ALLOWED_YT_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be"
+]);
 
 let playerProcess = null;
+let mpvStartingPromise = null;
 let ipcClient = null;
+let ipcBuffer = "";
+const pendingIpcRequests = new Map();
+
 let state = "idle";
 let lastUrl = null;
 let lastMeta = null;
+let cachedTelemetry = null;
+
+// Audio Studio persistent state
+let currentVolume = 70;
+let currentMuted = false;
+let currentSpeed = 1.0;
+let currentPitchCorrection = true;
+let currentPitchSemitones = 0; // -12..+12 semitones
+let currentReverbMix = 0;      // 0..100 %
+let currentReverbDecay = 0.55; // 0.10..0.90
+let currentReverbDelay = 65;   // 20..120 ms
+let currentVibe = "normal";
+let currentLoopOne = false;
+let currentLoudnorm = false;
+let currentEq = "";
+let currentEqBands = [0, 0, 0, 0, 0];
+let currentEqPreset = "flat";
+let abLoop = { a: null, b: null };
+
+// Guards against stale plays, silent failures, and non-EOF end-file events
+let playRequestId = 0;
+let pendingPlayRequest = null;
+let manualStopGuard = false;
+let switchingTrackGuard = false;
+let mpvFileLoaded = false;
+let currentFallbackUrl = null;
+let usedFallback = false;
+let lastPlayRequest = { target: null, time: 0 };
 
 // Caches
 const urlCache = new Map();
 const metaCache = new Map();
 const searchCache = new Map();
+const captionsCache = new Map(); // videoId -> [{ lang, ext, url, auto }]
 const CACHE_MS = 5 * 60 * 1000;
 
 let requestId = 0;
-let pendingPlayRequest = null;
-let currentEq = "";
+const VIZ_AF =
+  "@viz:lavfi=[aformat=channel_layouts=stereo,astats=metadata=1:reset=1:length=0.03:measure_perchannel=RMS_level+Peak_level:measure_overall=RMS_level+Peak_level,aspectralstats=win_size=1024:measure=centroid+spread+flux+rolloff+flatness+slope]";
+
+function buildAfArg(includeViz = true) {
+  const filters = [];
+
+  // 1. Dynamic loudness normalization
+  if (currentLoudnorm) {
+    filters.push("lavfi=[dynaudnorm=f=150:g=15:p=0.9]");
+  }
+
+  // 2. Independent vocal pitch shift (-12..+12 semitones)
+  if (Math.abs(currentPitchSemitones) >= 0.05) {
+    const factor = Math.pow(2, currentPitchSemitones / 12);
+    const rate = Math.max(16000, Math.min(192000, Math.round(48000 * factor)));
+    const invTempo = Math.max(0.5, Math.min(2.0, 1 / factor));
+    filters.push(`lavfi=[aresample=48000,asetrate=${rate},aresample=48000,atempo=${invTempo.toFixed(5)}]`);
+  }
+
+  // 3. Adjustable multi-tap studio room reverb (Slowed + Reverb / Custom)
+  if (currentReverbMix > 0) {
+    const wet = Math.max(0.01, Math.min(1, currentReverbMix / 100));
+    const decay = Math.max(0.10, Math.min(0.90, currentReverbDecay));
+    const baseDelay = Math.max(20, Math.min(120, Math.round(currentReverbDelay)));
+    const d1 = baseDelay;
+    const d2 = Math.round(baseDelay * 1.68);
+    const d3 = Math.round(baseDelay * 2.45);
+    const k1 = Math.min(0.88, Math.max(0.05, wet * decay)).toFixed(2);
+    const k2 = Math.min(0.74, Math.max(0.04, wet * decay * 0.68)).toFixed(2);
+    const k3 = Math.min(0.60, Math.max(0.03, wet * decay * 0.42)).toFixed(2);
+    const inGain = (1 - wet * 0.22).toFixed(2);
+    const outGain = (0.88 + wet * 0.10).toFixed(2);
+    filters.push(`lavfi=[aecho=${inGain}:${outGain}:${d1}|${d2}|${d3}:${k1}|${k2}|${k3}]`);
+  }
+
+  // 4. Equalizer (5-band parametric OR legacy raw filter string)
+  const activeBands = [];
+  for (let i = 0; i < EQ_FREQS.length; i++) {
+    const gain = Number(currentEqBands[i]) || 0;
+    if (gain !== 0) {
+      activeBands.push(`equalizer=f=${EQ_FREQS[i]}:width_type=o:w=1.2:g=${gain}`);
+    }
+  }
+  if (activeBands.length > 0) {
+    filters.push(`lavfi=[${activeBands.join(",")}]`);
+  } else if (typeof currentEq === "string" && currentEq.trim()) {
+    filters.push(currentEq.trim());
+  }
+
+  // 5. ALWAYS append VIZ_AF last so live audio-frame telemetry stays active
+  if (includeViz) {
+    filters.push(VIZ_AF);
+  }
+  return filters.join(",");
+}
+
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+// Adaptive beat/onset & auto-gain state for crisp kick/bass/snare/vocal separation
+const VIZ_HIST_LEN = 28; // ~1 second rolling window at 35ms cadence
+const VIZ_BAND_FREQS = [45, 70, 110, 165, 240, 350, 520, 760, 1100, 1600, 2300, 3300, 4800, 6800, 9600, 13500];
+const vizDsp = {
+  bassHist: new Float32Array(VIZ_HIST_LEN),
+  fluxHist: new Float32Array(VIZ_HIST_LEN),
+  rmsHist: new Float32Array(VIZ_HIST_LEN),
+  idx: 0,
+  count: 0,
+  envPeak: 0.35,
+  prevBass: 0,
+  prevMid: 0,
+  prevHigh: 0,
+  lastKickAt: 0,
+  lastSnareAt: 0,
+  kickPulse: 0,
+  snarePulse: 0
+};
+
+function resetVizDsp() {
+  vizDsp.bassHist.fill(0);
+  vizDsp.fluxHist.fill(0);
+  vizDsp.rmsHist.fill(0);
+  vizDsp.idx = 0;
+  vizDsp.count = 0;
+  vizDsp.envPeak = 0.35;
+  vizDsp.prevBass = 0;
+  vizDsp.prevMid = 0;
+  vizDsp.prevHigh = 0;
+  vizDsp.lastKickAt = 0;
+  vizDsp.lastSnareAt = 0;
+  vizDsp.kickPulse = 0;
+  vizDsp.snarePulse = 0;
+}
+
+function dbToNorm(db, floorDb = -52, spanDb = 46) {
+  if (!Number.isFinite(db) || db <= -70) return 0;
+  return clamp01((db - floorDb) / spanDb);
+}
+
+function parseVizMetrics(data) {
+  if (!data || typeof data !== "object") return null;
+  const rmsDb = parseFloat(data["lavfi.astats.Overall.RMS_level"]);
+  const peakDb = parseFloat(data["lavfi.astats.Overall.Peak_level"]);
+  const rmsLDb = parseFloat(data["lavfi.astats.1.RMS_level"]);
+  const rmsRDb = parseFloat(data["lavfi.astats.2.RMS_level"]);
+  const peakLDb = parseFloat(data["lavfi.astats.1.Peak_level"]);
+  const peakRDb = parseFloat(data["lavfi.astats.2.Peak_level"]);
+
+  const centroid = parseFloat(data["lavfi.aspectralstats.1.centroid"]);
+  const spread = parseFloat(data["lavfi.aspectralstats.1.spread"]);
+  const flux = parseFloat(data["lavfi.aspectralstats.1.flux"]);
+  const rolloff = parseFloat(data["lavfi.aspectralstats.1.rolloff"]);
+  const flatness = parseFloat(data["lavfi.aspectralstats.1.flatness"]);
+  const slope = parseFloat(data["lavfi.aspectralstats.1.slope"]);
+
+  const rawRms = dbToNorm(rmsDb, -50, 44);
+  const rawPeak = dbToNorm(peakDb, -44, 42);
+  const rmsL = Number.isFinite(rmsLDb) ? dbToNorm(rmsLDb, -50, 44) : rawRms;
+  const rmsR = Number.isFinite(rmsRDb) ? dbToNorm(rmsRDb, -50, 44) : rmsL;
+  const peakL = Number.isFinite(peakLDb) ? dbToNorm(peakLDb, -44, 42) : rawPeak;
+  const peakR = Number.isFinite(peakRDb) ? dbToNorm(peakRDb, -44, 42) : peakL;
+
+  if (rawRms <= 0.008 && rawPeak <= 0.015) {
+    vizDsp.kickPulse *= 0.7;
+    vizDsp.snarePulse *= 0.7;
+    return {
+      rms: 0, peak: 0, rmsL: 0, rmsR: 0, flux: 0,
+      low: 0, mid: 0, high: 0,
+      sub: 0, bass: 0, lowMid: 0, highMid: 0, treble: 0,
+      beat: 0, kick: 0, snare: 0, centroid: 0,
+      bands: new Array(16).fill(0)
+    };
+  }
+
+  // Adaptive auto-gain so both acoustic ballads & EDM drops use full visual dynamic range
+  vizDsp.envPeak = Math.max(0.28, vizDsp.envPeak * 0.993, rawRms);
+  const gain = Math.min(1.55, 0.78 / vizDsp.envPeak);
+  const rms = clamp01(rawRms * gain);
+  const peak = clamp01(Math.max(rawPeak, rawRms) * Math.min(1.35, gain));
+
+  // Crest factor (dB difference between instantaneous peak and RMS — punch indicator!)
+  const crestDb = (Number.isFinite(peakDb) && Number.isFinite(rmsDb)) ? Math.max(0, peakDb - rmsDb) : 0;
+  const crest = clamp01((crestDb - 2.5) / 14);
+
+  const cent = Number.isFinite(centroid) && centroid > 20 ? centroid : 950;
+  const spr = Number.isFinite(spread) && spread > 50 ? spread : 1400;
+  const roll = Number.isFinite(rolloff) && rolloff > 100 ? rolloff : 3200;
+  const flat = Number.isFinite(flatness) ? clamp01(flatness * 4.5) : 0.15;
+  const fluxNorm = Number.isFinite(flux) ? clamp01(Math.pow(flux * 65, 0.85)) : 0;
+  // Negative spectral slope indicates bass-heavy tilt
+  const bassTilt = Number.isFinite(slope) ? clamp01((-slope) * 900) : 0.35;
+  const tonal = clamp01(1 - flat * 0.85);
+
+  // 6 acoustic frequency zones derived from real spectral moments
+  const lowFocus = clamp01(1 - (cent - 120) / 1700);
+  const sub = clamp01(rms * (0.30 + 0.75 * lowFocus * (0.55 + 0.45 * bassTilt)) + crest * 0.35 * lowFocus);
+  const bass = clamp01(rms * (0.38 + 0.72 * Math.exp(-Math.pow((cent - 260) / 720, 2))) + bassTilt * rms * 0.35 + crest * 0.42 + fluxNorm * 0.25);
+  const lowMid = clamp01(rms * (0.35 + 0.70 * Math.exp(-Math.pow((cent - 620) / 850, 2))) + tonal * rms * 0.2);
+  const mid = clamp01(rms * (0.32 + 0.78 * Math.exp(-Math.pow((cent - 1500) / 1350, 2))) * (0.65 + 0.45 * tonal) + fluxNorm * 0.22);
+  const highMid = clamp01(rms * (0.22 + 0.75 * clamp01((roll - 1200) / 4800)) + fluxNorm * 0.45 + flat * rms * 0.35);
+  const treble = clamp01(rms * (0.14 + 0.85 * clamp01((roll - 2400) / 7200) * (0.5 + 0.5 * clamp01(spr / 2800))) + flat * 0.38 + fluxNorm * 0.32);
+
+  // Rolling history averages for adaptive beat / kick / snare onset detection
+  let sumBass = 0, sumFlux = 0, sumRms = 0;
+  const n = vizDsp.count || 1;
+  for (let i = 0; i < n; i++) {
+    sumBass += vizDsp.bassHist[i];
+    sumFlux += vizDsp.fluxHist[i];
+    sumRms += vizDsp.rmsHist[i];
+  }
+  const avgBass = sumBass / n;
+  const avgFlux = sumFlux / n;
+  const avgRms = sumRms / n;
+
+  const bassEnergy = sub * 0.45 + bass * 0.55;
+  const bassDelta = Math.max(0, bassEnergy - vizDsp.prevBass);
+  const now = Date.now();
+
+  // Kick / primary beat onset (low-end jump + crest/flux surge with 155ms refractory window)
+  let kickHit = 0;
+  if (
+    vizDsp.count >= 6 &&
+    now - vizDsp.lastKickAt >= 155 &&
+    bassEnergy > 0.22 &&
+    ((bassEnergy > avgBass * 1.18 + 0.035 && (bassDelta > 0.045 || crest > 0.28 || fluxNorm > avgFlux * 1.12)) ||
+      (rms > avgRms * 1.24 + 0.04 && crest > 0.34))
+  ) {
+    kickHit = clamp01(0.45 + (bassEnergy - avgBass) * 2.4 + crest * 0.45 + bassDelta * 1.8);
+    vizDsp.lastKickAt = now;
+    vizDsp.kickPulse = Math.max(vizDsp.kickPulse, kickHit);
+  } else {
+    vizDsp.kickPulse *= 0.74;
+  }
+
+  // Snare / hi-hat transient onset (percussive flatness + high-mid/flux jump with 120ms refractory)
+  let snareHit = 0;
+  const highEnergy = highMid * 0.55 + treble * 0.45;
+  const highDelta = Math.max(0, highEnergy - vizDsp.prevHigh);
+  if (
+    vizDsp.count >= 6 &&
+    now - vizDsp.lastSnareAt >= 120 &&
+    highEnergy > 0.18 &&
+    fluxNorm > avgFlux * 1.26 + 0.04 &&
+    (highDelta > 0.04 || flat > 0.22)
+  ) {
+    snareHit = clamp01(0.4 + (fluxNorm - avgFlux) * 2.2 + flat * 0.45);
+    vizDsp.lastSnareAt = now;
+    vizDsp.snarePulse = Math.max(vizDsp.snarePulse, snareHit);
+  } else {
+    vizDsp.snarePulse *= 0.72;
+  }
+
+  // Update rolling buffers
+  vizDsp.bassHist[vizDsp.idx] = bassEnergy;
+  vizDsp.fluxHist[vizDsp.idx] = fluxNorm;
+  vizDsp.rmsHist[vizDsp.idx] = rms;
+  vizDsp.idx = (vizDsp.idx + 1) % VIZ_HIST_LEN;
+  if (vizDsp.count < VIZ_HIST_LEN) vizDsp.count++;
+  vizDsp.prevBass = bassEnergy;
+  vizDsp.prevMid = mid;
+  vizDsp.prevHigh = highEnergy;
+
+  const kick = clamp01(vizDsp.kickPulse);
+  const snare = clamp01(vizDsp.snarePulse);
+  const beat = clamp01(Math.max(kick, snare * 0.7));
+
+  // Synthesize 16 logarithmic frequency-band energies locked directly to the real spectral envelope
+  const logCent = Math.log2(Math.max(40, Math.min(14000, cent)));
+  const logSpread = Math.max(0.75, Math.min(2.6, Math.log2(1 + spr / Math.max(120, cent)) * 1.45 + 0.65));
+  const logRoll = Math.log2(Math.max(250, Math.min(16000, roll)));
+  const zones = [sub, sub * 0.7 + bass * 0.3, bass, bass * 0.8 + lowMid * 0.2, lowMid, lowMid * 0.6 + mid * 0.4, mid, mid, mid * 0.7 + highMid * 0.3, highMid, highMid, highMid * 0.5 + treble * 0.5, treble, treble, treble * 0.88, treble * 0.75];
+
+  const bands = new Array(16);
+  for (let i = 0; i < 16; i++) {
+    const lf = Math.log2(VIZ_BAND_FREQS[i]);
+    const dist = (lf - logCent) / logSpread;
+    const bell = Math.exp(-0.5 * dist * dist);
+    const rollMask = lf <= logRoll ? 1 : Math.exp(-1.1 * (lf - logRoll));
+    let v = zones[i] * (0.48 + 0.58 * bell) * (0.35 + 0.65 * rollMask);
+    // Inject real rhythmic punch in matching frequency zones
+    if (i <= 3) v += kick * (0.36 - i * 0.06);
+    else if (i >= 8 && i <= 12) v += snare * 0.28;
+    else if (i >= 13) v += snare * 0.20 + flat * 0.14;
+    bands[i] = Number(clamp01(v).toFixed(3));
+  }
+
+  return {
+    rms: Number(rms.toFixed(3)),
+    peak: Number(peak.toFixed(3)),
+    rmsL: Number(clamp01(rmsL * gain).toFixed(3)),
+    rmsR: Number(clamp01(rmsR * gain).toFixed(3)),
+    peakL: Number(clamp01(peakL * Math.min(1.35, gain)).toFixed(3)),
+    peakR: Number(clamp01(peakR * Math.min(1.35, gain)).toFixed(3)),
+    flux: Number(fluxNorm.toFixed(3)),
+    low: Number(clamp01(bassEnergy + kick * 0.32).toFixed(3)),
+    mid: Number(mid.toFixed(3)),
+    high: Number(clamp01(highEnergy + snare * 0.28).toFixed(3)),
+    sub: Number(sub.toFixed(3)),
+    bass: Number(clamp01(bass + kick * 0.35).toFixed(3)),
+    lowMid: Number(lowMid.toFixed(3)),
+    highMid: Number(highMid.toFixed(3)),
+    treble: Number(treble.toFixed(3)),
+    beat: Number(beat.toFixed(3)),
+    kick: Number(kick.toFixed(3)),
+    snare: Number(snare.toFixed(3)),
+    centroid: Math.round(cent),
+    bands
+  };
+}
+
+const fftAnalyzer = new RealFftAnalyzer();
+let activeFftStream = null; // { url, headers }
+let mpvClock = { pos: 0, at: 0, valid: false, buffering: false };
+let clockSyncInFlight = false;
+let lastClockSyncAt = 0;
+
+function resetMpvClock() {
+  mpvClock = { pos: 0, at: 0, valid: false, buffering: false };
+  lastClockSyncAt = 0;
+}
+
+function getEstimatedMpvPos() {
+  if (!mpvClock.valid) return null;
+  if (state !== "playing" || mpvClock.buffering) return mpvClock.pos;
+  const elapsed = Math.max(0, (performance.now() - mpvClock.at) / 1000);
+  return mpvClock.pos + elapsed * (currentSpeed || 1);
+}
+
+async function syncMpvClockNow() {
+  if (clockSyncInFlight || !playerProcess || !ipcClient || ipcClient.destroyed || state !== "playing") return;
+  clockSyncInFlight = true;
+  lastClockSyncAt = performance.now();
+  try {
+    const [posResp, bufResp] = await Promise.all([
+      sendMpv({ command: ["get_property", "time-pos"] }, true).catch(() => null),
+      sendMpv({ command: ["get_property", "paused-for-cache"] }, true).catch(() => null)
+    ]);
+    if (typeof posResp?.data === "number" && Number.isFinite(posResp.data)) {
+      mpvClock.pos = posResp.data;
+      mpvClock.at = performance.now();
+      mpvClock.valid = true;
+    }
+    mpvClock.buffering = Boolean(bufResp?.data === true || !mpvFileLoaded);
+  } catch {
+  } finally {
+    clockSyncInFlight = false;
+  }
+}
+
+function ensureFftRunning() {
+  if (!fftAnalyzer.isAvailable() || !activeFftStream?.url) return;
+  if (state !== "playing" || playerEvents.listenerCount("audio-frame") === 0) return;
+  if (fftAnalyzer.activeUrl === activeFftStream.url && (fftAnalyzer.proc || fftAnalyzer.chunks.size > 0)) return;
+  const startAt = Math.max(0, Math.floor(getEstimatedMpvPos() || 0));
+  fftAnalyzer.start(activeFftStream.url, activeFftStream.headers, startAt);
+}
+
+let vizTimer = null;
+let vizInFlight = false;
+let lastFallbackAt = 0;
+
+function scheduleVizSample() {
+  if (vizTimer) return;
+  if (state !== "playing" || !playerProcess || playerEvents.listenerCount("audio-frame") === 0) {
+    if (playerEvents.listenerCount("audio-frame") === 0) fftAnalyzer.stop();
+    return;
+  }
+
+  ensureFftRunning();
+
+  // 16ms (~60fps) cadence for true real-FFT; refreshes mpv time-pos every 240ms
+  vizTimer = setTimeout(async () => {
+    vizTimer = null;
+    if (state !== "playing" || !playerProcess || playerEvents.listenerCount("audio-frame") === 0) {
+      if (playerEvents.listenerCount("audio-frame") === 0) fftAnalyzer.stop();
+      return;
+    }
+
+    const now = performance.now();
+    if (now - lastClockSyncAt >= 240) {
+      syncMpvClockNow();
+    }
+
+    const estPos = getEstimatedMpvPos();
+    const fftFrame = (estPos !== null && !mpvClock.buffering) ? fftAnalyzer.analyzeAt(estPos) : null;
+
+    if (fftFrame) {
+      playerEvents.emit("audio-frame", fftFrame);
+    } else if (!vizInFlight && now - lastFallbackAt >= 40 && ipcClient && !ipcClient.destroyed) {
+      // Seamless fallback to mpv lavfi telemetry while opening 0.25s PCM buffers or if ffmpeg unavailable
+      vizInFlight = true;
+      lastFallbackAt = now;
+      sendMpv({ command: ["get_property", "af-metadata/viz"] }, true)
+        .then((resp) => {
+          const metrics = parseVizMetrics(resp?.data);
+          if (metrics && state === "playing") {
+            playerEvents.emit("audio-frame", metrics);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          vizInFlight = false;
+        });
+    }
+
+    if (state === "playing" && playerProcess && playerEvents.listenerCount("audio-frame") > 0) {
+      scheduleVizSample();
+    }
+  }, 16);
+}
+
+playerEvents.on("newListener", (event) => {
+  if (event === "audio-frame") {
+    setTimeout(() => {
+      ensureFftRunning();
+      scheduleVizSample();
+    }, 30);
+  }
+});
+
+playerEvents.on("removeListener", (event) => {
+  if (event === "audio-frame" && playerEvents.listenerCount("audio-frame") === 0) {
+    fftAnalyzer.stop();
+  }
+});
 
 function assertDeps() {
   if (!YT_CMD) throw new Error("yt-dlp not found. Ensure it is on PATH or installed via winget.");
@@ -64,6 +583,18 @@ function assertDeps() {
 
 function isUrl(text) {
   return /^https?:\/\//i.test(text);
+}
+
+function formatDuration(durationSeconds, existingStr = null) {
+  if (existingStr) return existingStr;
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) return null;
+  const s = Math.max(0, Math.round(durationSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+    : `${m}:${String(sec).padStart(2, "0")}`;
 }
 
 function runJson(args, errorMessage) {
@@ -94,24 +625,19 @@ function pickEntry(data) {
 
 function normalizeMeta(entry) {
   if (!entry) return null;
-  const thumbnail =
+  const id = entry.id || null;
+  const stableThumb = id && YT_ID_RE.test(id)
+    ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+    : null;
+  const thumbnail = stableThumb ||
     (Array.isArray(entry.thumbnails) && entry.thumbnails.length > 0
       ? entry.thumbnails[entry.thumbnails.length - 1].url
-      : null) || entry.thumbnail;
+      : null) || entry.thumbnail || null;
   const durationSeconds = typeof entry.duration === "number" ? entry.duration : null;
-  // Compute a readable duration string if yt-dlp didn't provide one
-  let durationStr = entry.duration_string || null;
-  if (!durationStr && durationSeconds != null) {
-    const s = Math.max(0, Math.round(durationSeconds));
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    durationStr = h > 0
-      ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`
-      : `${m}:${String(sec).padStart(2,'0')}`;
-  }
+  const durationStr = formatDuration(durationSeconds, entry.duration_string || null);
+
   return {
-    id: entry.id,
+    id,
     title: entry.title,
     uploader: entry.uploader || entry.channel || "",
     duration: durationStr,
@@ -121,57 +647,130 @@ function normalizeMeta(entry) {
   };
 }
 
-async function resolveUrl(target) {
+const AUDIO_FORMAT_SEL =
+  "bestaudio[acodec!=none][protocol^=http][protocol!=m3u8_native][protocol!=m3u8]/bestaudio[acodec!=none]/bestaudio/best";
+
+function extractCaptions(entry) {
+  if (!entry || !entry.id) return;
+  const list = [];
+  const collect = (mapObj, isAuto) => {
+    if (!mapObj || typeof mapObj !== "object") return;
+    for (const [lang, tracks] of Object.entries(mapObj)) {
+      if (!Array.isArray(tracks)) continue;
+      const picked =
+        tracks.find(t => t.ext === "vtt" && t.url) ||
+        tracks.find(t => t.ext === "json3" && t.url) ||
+        tracks.find(t => t.url);
+      if (picked) {
+        list.push({ lang, ext: picked.ext || "vtt", url: picked.url, auto: isAuto });
+      }
+    }
+  };
+  collect(entry.subtitles, false);
+  collect(entry.automatic_captions, true);
+  if (list.length > 0) {
+    captionsCache.set(entry.id, { t: Date.now(), tracks: list });
+  }
+}
+
+export function getCachedCaptions(videoId) {
+  if (!videoId) return [];
+  const hit = captionsCache.get(videoId);
+  if (hit && Date.now() - hit.t < 20 * 60 * 1000) return hit.tracks;
+  return [];
+}
+
+function extractDirectAudioFromEntry(entry) {
+  if (!entry) return { streamUrl: null, httpHeaders: null };
+  // Prefer direct audio-only HTTP/HTTPS URL over HLS manifests
+  const isDirectHttp = (u, proto) =>
+    typeof u === "string" && /^https?:\/\//i.test(u) && !String(proto || "").includes("m3u8") && !u.includes(".m3u8");
+
+  if (Array.isArray(entry.requested_formats) && entry.requested_formats.length > 0) {
+    const audioFmt = entry.requested_formats.find(f => f.acodec && f.acodec !== "none" && (!f.vcodec || f.vcodec === "none"))
+      || entry.requested_formats.find(f => f.acodec && f.acodec !== "none");
+    if (audioFmt && isDirectHttp(audioFmt.url, audioFmt.protocol)) {
+      return { streamUrl: audioFmt.url, httpHeaders: audioFmt.http_headers || entry.http_headers || null };
+    }
+  }
+
+  if (isDirectHttp(entry.url, entry.protocol) && (!entry.acodec || entry.acodec !== "none")) {
+    return { streamUrl: entry.url, httpHeaders: entry.http_headers || null };
+  }
+
+  if (Array.isArray(entry.formats)) {
+    const audioOnly = entry.formats
+      .filter(f => f.acodec && f.acodec !== "none" && (!f.vcodec || f.vcodec === "none") && isDirectHttp(f.url, f.protocol))
+      .sort((a, b) => (Number(b.abr || b.tbr || 0) - Number(a.abr || a.tbr || 0)));
+    if (audioOnly.length > 0) {
+      return { streamUrl: audioOnly[0].url, httpHeaders: audioOnly[0].http_headers || entry.http_headers || null };
+    }
+  }
+
+  if (typeof entry.url === "string" && /^https?:\/\//i.test(entry.url)) {
+    return { streamUrl: entry.url, httpHeaders: entry.http_headers || null };
+  }
+
+  return { streamUrl: null, httpHeaders: null };
+}
+
+// Single-pass yt-dlp resolution: fetches metadata + direct audio stream + HTTP headers + captions in ONE call!
+async function resolveTrackBundle(target) {
   if (!YT_CMD) throw new Error("yt-dlp not found");
-  const cached = urlCache.get(target);
-  if (cached && Date.now() - cached.t < CACHE_MS) return cached.v;
-  return new Promise((resolve, reject) => {
-    const chunks = [], errChunks = [];
-    const proc = spawn(YT_CMD, ["--ignore-config", "--no-warnings", "-f", "bestaudio/best", "--get-url", target], {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    proc.stdout.on("data", d => chunks.push(d));
-    proc.stderr.on("data", d => errChunks.push(d));
-    proc.on("error", err => reject(err));
-    proc.on("close", code => {
-      const out = Buffer.concat(chunks).toString().trim();
-      if (code !== 0 || !out) return reject(new Error(Buffer.concat(errChunks).toString() || "Unable to resolve stream URL via yt-dlp"));
-      const url = out.split("\n")[0].trim();
-      urlCache.set(target, { t: Date.now(), v: url });
-      resolve(url);
-    });
-  });
+  const cachedMeta = metaCache.get(target);
+  const cachedUrl = urlCache.get(target);
+  if (cachedMeta && Date.now() - cachedMeta.t < CACHE_MS && cachedUrl && Date.now() - cachedUrl.t < CACHE_MS) {
+    return {
+      meta: cachedMeta.v,
+      streamUrl: cachedUrl.v.streamUrl,
+      httpHeaders: cachedUrl.v.httpHeaders
+    };
+  }
+
+  const data = await runJson(
+    ["-J", "--no-playlist", "-f", AUDIO_FORMAT_SEL, target],
+    "Unable to resolve track via yt-dlp"
+  );
+  const entry = pickEntry(data);
+  if (!entry) throw new Error("No track data found");
+
+  extractCaptions(entry);
+  const meta = normalizeMeta(entry);
+  const { streamUrl, httpHeaders } = extractDirectAudioFromEntry(entry);
+
+  if (meta) metaCache.set(target, { t: Date.now(), v: meta });
+  if (streamUrl) urlCache.set(target, { t: Date.now(), v: { streamUrl, httpHeaders } });
+
+  return { meta, streamUrl, httpHeaders };
+}
+
+async function resolveUrl(target) {
+  const bundle = await resolveTrackBundle(target);
+  return bundle.streamUrl;
 }
 
 async function getMetadata(target) {
   const cached = metaCache.get(target);
   if (cached && Date.now() - cached.t < CACHE_MS) return cached.v;
-  const data = await runJson(["-J", target], "Unable to fetch metadata via yt-dlp");
-  const entry = pickEntry(data);
-  const meta = normalizeMeta(entry);
-  if (!meta) throw new Error("No metadata found");
-  metaCache.set(target, { t: Date.now(), v: meta });
-  return meta;
+  const bundle = await resolveTrackBundle(target);
+  if (!bundle.meta) throw new Error("No metadata found");
+  return bundle.meta;
 }
 
-function cleanupIpc() {
-  if (ipcClient) {
-    try { ipcClient.destroy(); } catch {}
-    ipcClient = null;
+function rejectPendingIpc(reason) {
+  for (const [id, entry] of pendingIpcRequests.entries()) {
+    if (entry.timer) clearTimeout(entry.timer);
+    pendingIpcRequests.delete(id);
+    entry.reject(new Error(reason));
   }
 }
 
-function killMpvProcesses() {
-  // Only kill the mpv process we spawned, not all system mpv instances
-  if (playerProcess && !playerProcess.killed) {
-    try {
-      if (process.platform === "win32") {
-        spawnSync("taskkill", ["/PID", String(playerProcess.pid), "/F", "/T"], { windowsHide: true, stdio: "ignore" });
-      } else {
-        try { process.kill(playerProcess.pid, "SIGKILL"); } catch {}
-      }
-    } catch {}
+function cleanupIpc() {
+  ipcBuffer = "";
+  rejectPendingIpc("IPC connection closed");
+  if (ipcClient) {
+    try { ipcClient.destroy(); } catch {}
+    ipcClient = null;
   }
 }
 
@@ -181,36 +780,132 @@ function removeIpcSocket() {
   }
 }
 
-async function forceStopPlayer() {
-  pendingPlayRequest = null;
-
+function killMpvProcesses() {
+  fftAnalyzer.stop();
+  activeFftStream = null;
+  resetMpvClock();
+  // Capture proc BEFORE clearing playerProcess so we never lose the PID
   const proc = playerProcess;
   playerProcess = null;
 
-  if (proc) {
-    // Save PID before any cleanup — killMpvProcesses needs it
+  if (proc && !proc.killed) {
     const pid = proc.pid;
     try {
       if (process.platform === "win32" && pid) {
         spawnSync("taskkill", ["/PID", String(pid), "/F", "/T"], { windowsHide: true, stdio: "ignore" });
-      } else {
-        try { proc.kill("SIGKILL"); } catch {}
+      } else if (pid) {
+        try { process.kill(pid, "SIGKILL"); } catch {}
       }
     } catch {}
-    // Give OS time to release the named pipe
-    await delay(150);
   }
 
   cleanupIpc();
   removeIpcSocket();
+}
+
+let shutdownRegistered = false;
+function registerShutdown() {
+  if (shutdownRegistered) return;
+  shutdownRegistered = true;
+  process.once("exit", () => { killMpvProcesses(); });
+  process.once("SIGINT", () => { killMpvProcesses(); process.exit(0); });
+  process.once("SIGTERM", () => { killMpvProcesses(); process.exit(0); });
+}
+registerShutdown();
+
+async function forceStopPlayer(clearPending = true) {
+  if (clearPending) {
+    if (pendingPlayRequest) pendingPlayRequest.cancelled = true;
+    pendingPlayRequest = null;
+  }
+
+  const hadProc = Boolean(playerProcess);
+  killMpvProcesses();
+  if (hadProc) await delay(150);
 
   state = "idle";
   lastUrl = null;
   lastMeta = null;
+  cachedTelemetry = null;
+  abLoop = { a: null, b: null };
 }
 
-async function connectIpc(retries = 20) {
-  // If already connected, reuse — never tear down a working connection
+function handleMpvEvent(obj) {
+  if (!obj || typeof obj !== "object" || !obj.event) return;
+  if (obj.event === "file-loaded" || obj.event === "playback-restart") {
+    mpvFileLoaded = true;
+    return;
+  }
+  if (obj.event === "end-file") {
+    if (manualStopGuard || switchingTrackGuard || state === "idle") return;
+
+    // Auto-fallback to mpv's built-in ytdl_hook if direct CDN stream errored or ended before loading
+    if ((obj.reason === "error" || (obj.reason === "eof" && !mpvFileLoaded)) && !usedFallback && currentFallbackUrl) {
+      const fbUrl = currentFallbackUrl;
+      usedFallback = true;
+      mpvFileLoaded = false;
+      console.warn(`[mpv] Direct stream failed (${obj.reason}) — retrying via ytdl_hook: ${fbUrl}`);
+      switchingTrackGuard = true;
+      sendMpv({ command: ["set_property", "user-agent", ""] }).catch(() => {});
+      sendMpv({ command: ["set_property", "referrer", ""] }).catch(() => {});
+      sendMpv({ command: ["loadfile", fbUrl, "replace"] }, true)
+        .then(() => sendMpv({ command: ["set_property", "pause", false] }).catch(() => {}))
+        .catch(() => {
+          state = "idle";
+        })
+        .finally(() => {
+          switchingTrackGuard = false;
+        });
+      return;
+    }
+
+    // Stream genuinely failed even after fallback — stop lying about "playing"
+    if (obj.reason === "error") {
+      console.warn("[mpv] Playback error — marking idle");
+      state = "idle";
+      mpvFileLoaded = false;
+      cachedTelemetry = null;
+      abLoop = { a: null, b: null };
+      return;
+    }
+
+    // Emit track-ended ONLY on genuine natural EOF after file loaded
+    if (obj.reason === "eof" && mpvFileLoaded) {
+      fftAnalyzer.stop();
+      activeFftStream = null;
+      resetMpvClock();
+      state = "idle";
+      mpvFileLoaded = false;
+      lastUrl = null;
+      lastMeta = null;
+      cachedTelemetry = null;
+      abLoop = { a: null, b: null };
+      playerEvents.emit("track-ended", { reason: "eof" });
+    }
+  }
+}
+
+function onIpcData(chunk) {
+  ipcBuffer += chunk.toString();
+  const lines = ipcBuffer.split("\n");
+  ipcBuffer = lines.pop() ?? "";
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let obj;
+    try { obj = JSON.parse(trimmed); } catch { continue; }
+    if (obj.request_id !== undefined && pendingIpcRequests.has(obj.request_id)) {
+      const entry = pendingIpcRequests.get(obj.request_id);
+      pendingIpcRequests.delete(obj.request_id);
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.resolve(obj);
+    } else if (obj.event) {
+      handleMpvEvent(obj);
+    }
+  }
+}
+
+async function connectIpc(retries = 25) {
   if (ipcClient && !ipcClient.destroyed) return;
   cleanupIpc();
   for (let i = 0; i < retries; i++) {
@@ -218,97 +913,149 @@ async function connectIpc(retries = 20) {
       await new Promise((resolve, reject) => {
         const client = createConnection(IPC_PIPE, () => {
           ipcClient = client;
+          ipcBuffer = "";
           ipcClient.setEncoding("utf8");
-          // Auto-cleanup if mpv closes the socket
-          ipcClient.once("close", () => { if (ipcClient === client) { ipcClient = null; } });
+          ipcClient.on("data", onIpcData);
+          ipcClient.once("close", () => {
+            if (ipcClient === client) {
+              ipcClient = null;
+              ipcBuffer = "";
+              rejectPendingIpc("IPC connection closed");
+            }
+          });
+          ipcClient.on("error", () => {});
           resolve();
         });
         client.once("error", reject);
       });
-      return; // connected
+      return;
     } catch {
-      await delay(100);
+      await delay(80);
     }
   }
   throw new Error("Could not connect to mpv IPC server");
 }
 
-const ipcQueue = [];
-let ipcProcessing = false;
-
 function sendMpv(cmd, expectResponse = false) {
-  return new Promise((resolve, reject) => {
-    ipcQueue.push({ cmd, expectResponse, resolve, reject });
-    _drainIpc();
-  });
-}
-
-async function _drainIpc() {
-  if (ipcProcessing || ipcQueue.length === 0) return;
-  ipcProcessing = true;
-  const { cmd, expectResponse, resolve, reject } = ipcQueue.shift();
-  try {
-    resolve(await _rawSend(cmd, expectResponse));
-  } catch (err) {
-    reject(err);
-  } finally {
-    ipcProcessing = false;
-    _drainIpc();
-  }
+  return _rawSend(cmd, expectResponse);
 }
 
 async function _rawSend(cmd, expectResponse) {
-  // Ensure connected — reuses existing socket if alive
   if (!ipcClient || ipcClient.destroyed) await connectIpc();
   return new Promise((resolve, reject) => {
     const id = ++requestId;
     const payload = { ...cmd, request_id: id };
-    let timer;
-    let buf = "";
-    const cleanup = () => {
-      if (timer) clearTimeout(timer);
-      ipcClient?.off("error", onErr);
-      ipcClient?.off("end", onEnd);
-      if (expectResponse) ipcClient?.off("data", onData);
-    };
-    const onErr = e => { cleanup(); reject(e); };
-    const onEnd = () => { cleanup(); reject(new Error("IPC connection closed")); };
-    const onData = chunk => {
-      buf += chunk.toString();
-      // mpv sends newline-delimited JSON — handle partial reads
-      const lines = buf.split("\n");
-      buf = lines.pop(); // keep incomplete last line
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj.request_id === id) { cleanup(); resolve(obj); return; }
-        } catch {}
+
+    if (expectResponse) {
+      const timer = setTimeout(() => {
+        if (pendingIpcRequests.has(id)) {
+          pendingIpcRequests.delete(id);
+          reject(new Error("mpv IPC timeout"));
+        }
+      }, 2500);
+      pendingIpcRequests.set(id, { resolve, reject, timer });
+    }
+
+    ipcClient.write(`${JSON.stringify(payload)}\n`, (err) => {
+      if (err) {
+        if (expectResponse && pendingIpcRequests.has(id)) {
+          const entry = pendingIpcRequests.get(id);
+          pendingIpcRequests.delete(id);
+          if (entry.timer) clearTimeout(entry.timer);
+        }
+        reject(err);
+        return;
       }
-    };
-    ipcClient.once("error", onErr);
-    ipcClient.once("end", onEnd);
-    if (expectResponse) ipcClient.on("data", onData);
-    ipcClient.write(`${JSON.stringify(payload)}\n`, err => {
-      if (err) { cleanup(); reject(err); return; }
-      if (!expectResponse) { cleanup(); resolve(null); }
-      else { timer = setTimeout(() => { cleanup(); reject(new Error("mpv IPC timeout")); }, 2000); }
+      if (!expectResponse) resolve(null);
     });
   });
 }
 
+function spawnWarmMpv() {
+  if (!MPV_CMD) throw new Error("mpv not found");
+  removeIpcSocket();
+  const args = [
+    "--no-video",
+    "--force-window=no",
+    "--idle=yes",
+    "--keep-open=no",
+    "--msg-level=all=error",
+    "--cache=yes",
+    "--cache-pause-initial=no",
+    "--demuxer-readahead-secs=5",
+    "--demuxer-max-bytes=32MiB",
+    "--audio-stream-silence=no",
+    `--ytdl-format=${AUDIO_FORMAT_SEL}`,
+    `--volume=${currentVolume}`,
+    `--mute=${currentMuted ? "yes" : "no"}`,
+    `--speed=${currentSpeed}`,
+    `--audio-pitch-correction=${currentPitchCorrection ? "yes" : "no"}`,
+    `--loop-file=${currentLoopOne ? "inf" : "no"}`,
+    `--af=${buildAfArg()}`,
+    `--input-ipc-server=${IPC_PIPE}`
+  ];
+  if (YT_CMD) {
+    args.push(`--script-opts=ytdl_hook-ytdl_path=${YT_CMD}`);
+  }
+
+  const proc = spawn(MPV_CMD, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  proc.stderr?.on("data", (d) => {
+    const msg = d.toString().trim();
+    if (msg) console.warn("[mpv]", msg);
+  });
+  proc.on("exit", () => {
+    if (playerProcess === proc) {
+      playerProcess = null;
+      cleanupIpc();
+      removeIpcSocket();
+      state = "idle";
+      mpvFileLoaded = false;
+      lastUrl = null;
+      lastMeta = null;
+      cachedTelemetry = null;
+      abLoop = { a: null, b: null };
+    }
+  });
+  playerProcess = proc;
+  return proc;
+}
+
+async function ensureMpvRunning() {
+  if (playerProcess && !playerProcess.killed && playerProcess.exitCode === null) {
+    try {
+      await connectIpc(15);
+      return;
+    } catch {
+      // Zombie or stale pipe — restart cleanly
+      await forceStopPlayer(false);
+    }
+  }
+
+  if (mpvStartingPromise) {
+    await mpvStartingPromise;
+    return;
+  }
+
+  mpvStartingPromise = (async () => {
+    spawnWarmMpv();
+    await connectIpc(30);
+  })();
+
+  try {
+    await mpvStartingPromise;
+  } finally {
+    mpvStartingPromise = null;
+  }
+}
+
 // ── Pre-resolve cache for next-track prefetch ─────────────────────────────
-// Key: the exact string play() will use as `target` — either a full URL or "ytsearch1:ID"
 const prefetchCache = new Map();
 
-// Normalize a YouTube video ID or URL to the same target key play() produces
 function normalizeTarget(input) {
   if (!input) return null;
   if (isUrl(input)) return input;
-  // Strip any existing ytsearch prefix
-  const id = input.replace(/^ytsearch\d+:/, '').trim();
-  // 11-char YouTube IDs get turned into full URLs (avoids ytsearch inside mpv)
-  if (/^[A-Za-z0-9_-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
+  const id = input.replace(/^ytsearch\d+:/, "").trim();
+  if (YT_ID_RE.test(id)) return `https://www.youtube.com/watch?v=${id}`;
   return `ytsearch1:${id}`;
 }
 
@@ -317,22 +1064,14 @@ export async function prefetchNext(input) {
   const target = normalizeTarget(input);
   if (!target) return;
 
-  // Don't double-fetch — also skip if already cached fresh
-  const cached = metaCache.get(target);
   const alreadyPrefetched = prefetchCache.get(target);
-  if (alreadyPrefetched && alreadyPrefetched.streamUrl) return; // fully cached
-  if (cached && Date.now() - cached.t < CACHE_MS && alreadyPrefetched) return;
+  if (alreadyPrefetched && alreadyPrefetched.streamUrl && Date.now() - alreadyPrefetched.t < CACHE_MS) return;
 
-  prefetchCache.set(target, null); // Mark in-progress
+  prefetchCache.set(target, null);
   try {
-    // Fetch metadata and resolve stream URL in parallel for speed
-    const [meta, streamUrl] = await Promise.all([
-      (cached && Date.now() - cached.t < CACHE_MS) ? cached.v : getMetadata(target),
-      resolveUrl(target).catch(() => null)
-    ]);
-    prefetchCache.set(target, { meta, streamUrl, t: Date.now() });
-    metaCache.set(target, { t: Date.now(), v: meta });
-    console.log(`[prefetch] cached next track: ${meta?.title || target}${streamUrl ? ' (stream ready)' : ''}`);
+    const bundle = await resolveTrackBundle(target);
+    prefetchCache.set(target, { ...bundle, t: Date.now() });
+    console.log(`[prefetch] cached next track: ${bundle.meta?.title || target}${bundle.streamUrl ? " (stream ready)" : ""}`);
   } catch {
     prefetchCache.delete(target);
   }
@@ -342,48 +1081,21 @@ function consumePrefetch(target) {
   const hit = prefetchCache.get(target);
   if (hit && Date.now() - hit.t <= 4 * 60 * 1000) {
     prefetchCache.delete(target);
-    return hit; // { meta, streamUrl, t }
+    return hit;
   }
   if (hit) prefetchCache.delete(target);
-  // Fall back to metaCache only (no stream URL)
   const mc = metaCache.get(target);
-  if (mc && Date.now() - mc.t < CACHE_MS) return { meta: mc.v, streamUrl: null, t: mc.t };
+  const uc = urlCache.get(target);
+  if (mc && Date.now() - mc.t < CACHE_MS) {
+    return {
+      meta: mc.v,
+      streamUrl: (uc && Date.now() - uc.t < CACHE_MS) ? uc.v.streamUrl : null,
+      httpHeaders: (uc && Date.now() - uc.t < CACHE_MS) ? uc.v.httpHeaders : null,
+      t: mc.t
+    };
+  }
   return null;
 }
-function spawnPlayer(ytUrl) {
-  // Pass the YouTube URL directly to mpv — it uses yt-dlp internally to stream.
-  // This eliminates the separate resolveUrl (--get-url) step entirely.
-  // mpv spawns yt-dlp itself with optimal streaming args, which is faster than
-  // doing it manually because it can start buffering while metadata loads.
-  const args = [
-    "--no-video",
-    "--force-window=no",
-    "--idle=no",
-    `--input-ipc-server=${IPC_PIPE}`,
-    "--really-quiet",
-    `--script-opts=ytdl_hook-ytdl_path=${YT_CMD}`,
-    ytUrl
-  ];
-  if (currentEq) {
-    args.push(`--af=${currentEq}`);
-  }
-  if (!MPV_CMD) throw new Error("mpv not found");
-  const proc = spawn(MPV_CMD, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-  proc.on("exit", (code) => {
-    if (playerProcess === proc) {
-      state = "idle";
-      lastUrl = null;
-      lastMeta = null;
-      cleanupIpc();
-      playerProcess = null;
-      playerEvents.emit("track-ended", { code });
-    }
-  });
-  proc.stderr?.on("data", () => {});
-  return proc;
-}
-
-let lastPlayRequest = { target: null, time: 0 };
 
 export async function play(input) {
   assertDeps();
@@ -391,60 +1103,120 @@ export async function play(input) {
   if (!target) throw new Error("Invalid input");
 
   const requestTimestamp = Date.now();
-  if (lastPlayRequest.target === target && requestTimestamp - lastPlayRequest.time < 1000) {
+  if (lastPlayRequest.target === target && requestTimestamp - lastPlayRequest.time < 1000 && state !== "idle") {
     return { status: state, url: target, backend: "mpv+yt-dlp", meta: lastMeta };
   }
   lastPlayRequest = { target, time: requestTimestamp };
 
+  const myRequestId = ++playRequestId;
   if (pendingPlayRequest) pendingPlayRequest.cancelled = true;
-  const currentRequest = { cancelled: false, timestamp: requestTimestamp };
+  const currentRequest = { id: myRequestId, cancelled: false, timestamp: requestTimestamp };
   pendingPlayRequest = currentRequest;
 
-  await forceStopPlayer();
-  await delay(40);
+  // Reset track metadata immediately so UI never displays stale track info while resolving
+  lastMeta = null;
+  lastUrl = null;
+  cachedTelemetry = null;
+  abLoop = { a: null, b: null };
+  mpvFileLoaded = false;
+  currentFallbackUrl = null;
+  usedFallback = false;
+  state = "loading";
+
+  // Stop any currently playing audio cleanly without tearing down persistent mpv
+  if (playerProcess && ipcClient && !ipcClient.destroyed) {
+    switchingTrackGuard = true;
+    await sendMpv({ command: ["stop"] }).catch(() => {});
+  }
 
   let meta = null;
   let cachedStreamUrl = null;
+  let httpHeaders = null;
   try {
-    // consumePrefetch checks both prefetchCache and metaCache — instant if prefetched
     const prefetched = consumePrefetch(target);
-    if (prefetched) {
+    if (prefetched && prefetched.streamUrl) {
       meta = prefetched.meta;
-      cachedStreamUrl = prefetched.streamUrl || null;
+      cachedStreamUrl = prefetched.streamUrl;
+      httpHeaders = prefetched.httpHeaders || null;
     } else {
-      meta = await getMetadata(target);
+      // Single-pass yt-dlp resolution (faster + exact matching headers!)
+      const bundle = await resolveTrackBundle(target);
+      meta = bundle.meta;
+      cachedStreamUrl = bundle.streamUrl;
+      httpHeaders = bundle.httpHeaders;
     }
-    if (currentRequest.cancelled) return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
   } catch (e) {
-    console.warn("[play] metadata fetch failed, playing without meta:", e.message);
+    console.warn("[play] resolution failed, falling back to ytdl_hook:", e.message);
   }
 
-  if (playerProcess) { await forceStopPlayer(); await delay(20); }
-  if (currentRequest.cancelled) return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+  if (currentRequest.cancelled || myRequestId !== playRequestId) {
+    switchingTrackGuard = false;
+    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+  }
 
-  // Use pre-resolved stream URL if available (skips yt-dlp inside mpv),
-  // otherwise fall back to the canonical webpage URL
-  const playUrl = cachedStreamUrl || meta?.webpageUrl || target;
-  if (cachedStreamUrl) console.log("[play] using prefetched stream URL — instant start");
+  const webpageFallback = meta?.webpageUrl || target;
+  const playUrl = cachedStreamUrl || webpageFallback;
+  currentFallbackUrl = webpageFallback;
+  usedFallback = playUrl === webpageFallback;
+  if (cachedStreamUrl) console.log(`[play] direct stream ready -> ${meta?.title || target}`);
 
-  const proc = spawnPlayer(playUrl);
-  playerProcess = proc;
+  await ensureMpvRunning();
+
+  if (currentRequest.cancelled || myRequestId !== playRequestId) {
+    switchingTrackGuard = false;
+    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+  }
+
+  switchingTrackGuard = true;
+  manualStopGuard = false;
+  mpvFileLoaded = false;
+  abLoop = { a: null, b: null };
+
+  try {
+    const ua = (httpHeaders && (httpHeaders["User-Agent"] || httpHeaders["user-agent"])) || "";
+    const ref = (httpHeaders && (httpHeaders["Referer"] || httpHeaders["referer"])) || "";
+    await sendMpv({ command: ["set_property", "user-agent", ua] }).catch(() => {});
+    await sendMpv({ command: ["set_property", "referrer", ref] }).catch(() => {});
+    await sendMpv({ command: ["set_property", "ab-loop-a", "no"] }).catch(() => {});
+    await sendMpv({ command: ["set_property", "ab-loop-b", "no"] }).catch(() => {});
+    // Ensure active audio filter chain is applied (fallback without VIZ_AF only if mpv rejects it)
+    const afRes = await sendMpv({ command: ["set_property", "af", buildAfArg(true)] }, true).catch(() => null);
+    if (afRes && afRes.error && afRes.error !== "success") {
+      console.warn("[mpv] VIZ_AF rejected, applying clean audio chain:", afRes.error);
+      await sendMpv({ command: ["set_property", "af", buildAfArg(false)] }).catch(() => {});
+    }
+    await sendMpv({ command: ["loadfile", playUrl, "replace"] }, true);
+    await sendMpv({ command: ["set_property", "pause", false] }).catch(() => {});
+  } finally {
+    switchingTrackGuard = false;
+  }
+
+  if (currentRequest.cancelled || myRequestId !== playRequestId) {
+    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+  }
+
   lastUrl = playUrl;
   lastMeta = meta;
   state = "playing";
-  pendingPlayRequest = null;
+  if (pendingPlayRequest === currentRequest) pendingPlayRequest = null;
+
+  resetVizDsp();
+  resetMpvClock();
+  fftAnalyzer.stop();
+  activeFftStream = cachedStreamUrl ? { url: cachedStreamUrl, headers: httpHeaders } : null;
+  if (activeFftStream && playerEvents.listenerCount("audio-frame") > 0) {
+    fftAnalyzer.start(activeFftStream.url, activeFftStream.headers, 0);
+  }
   playerEvents.emit("track-started", { meta });
+  scheduleVizSample();
 
-  // Connect IPC eagerly so EQ/volume commands work immediately
-  connectIpc(20).catch(() => {});
-
-  await delay(40);
   return { status: state, url: playUrl, backend: "mpv+yt-dlp", meta };
 }
 
 export async function pause() {
+  if (playerProcess && state === "idle") throw new Error("Nothing is playing");
   try {
-    await sendMpv({ command: ["set_property", "pause", true] });
+    await sendMpv({ command: ["set_property", "pause", true] }, true);
     state = "paused";
     return { status: state, url: lastUrl, meta: lastMeta };
   } catch {
@@ -453,9 +1225,11 @@ export async function pause() {
 }
 
 export async function resume() {
+  if (playerProcess && state === "idle") throw new Error("Nothing is playing");
   try {
-    await sendMpv({ command: ["set_property", "pause", false] });
+    await sendMpv({ command: ["set_property", "pause", false] }, true);
     state = "playing";
+    scheduleVizSample();
     return { status: state, url: lastUrl, meta: lastMeta };
   } catch {
     throw new Error("Nothing is playing");
@@ -466,84 +1240,438 @@ export async function stop() {
   const url = lastUrl;
   const meta = lastMeta;
 
-  if (pendingPlayRequest) { pendingPlayRequest.cancelled = true; pendingPlayRequest = null; }
-
-  const proc = playerProcess;
-  playerProcess = null; // Clear immediately to prevent exit handler from emitting track-ended
-
-  // Try graceful IPC quit first, before killing the process
-  try { await sendMpv({ command: ["quit"] }); } catch {}
-
-  if (proc) {
-    try {
-      proc.kill("SIGTERM");
-      await delay(20);
-      if (proc && !proc.killed) proc.kill("SIGKILL");
-    } catch {}
+  resetVizDsp();
+  fftAnalyzer.stop();
+  activeFftStream = null;
+  resetMpvClock();
+  playRequestId++;
+  if (pendingPlayRequest) {
+    pendingPlayRequest.cancelled = true;
+    pendingPlayRequest = null;
   }
+  lastPlayRequest = { target: null, time: 0 };
 
-  cleanupIpc();
-  removeIpcSocket();
-  killMpvProcesses();
-
+  manualStopGuard = true;
+  abLoop = { a: null, b: null };
   state = "idle";
   lastUrl = null;
   lastMeta = null;
+  cachedTelemetry = null;
 
+  // Keep mpv warm/idle via IPC stop command
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await sendMpv({ command: ["set_property", "ab-loop-a", "no"] }).catch(() => {});
+      await sendMpv({ command: ["set_property", "ab-loop-b", "no"] }).catch(() => {});
+      await sendMpv({ command: ["stop"] }, true);
+    } catch {}
+  } else {
+    // Support CLI invoking stop against an already running mpv IPC pipe
+    try {
+      await sendMpv({ command: ["stop"] }, true);
+    } catch {}
+  }
+
+  setTimeout(() => { manualStopGuard = false; }, 120);
   return { status: state, url, meta };
 }
 
 export async function seek(seconds) {
   if (seconds === undefined || seconds === null) throw new Error("Seek value required");
-  if (!playerProcess) throw new Error("Nothing is playing");
+  if (playerProcess && state === "idle") throw new Error("Nothing is playing");
+  const targetSec = Number(seconds);
+  if (!Number.isFinite(targetSec) || targetSec < 0) throw new Error("Invalid seek position");
   try {
-    await sendMpv({ command: ["set_property", "time-pos", Number(seconds)] });
+    await sendMpv({ command: ["set_property", "time-pos", targetSec] }, true);
+    mpvClock.pos = targetSec;
+    mpvClock.at = performance.now();
+    mpvClock.valid = true;
+    mpvClock.buffering = false;
   } catch {
     throw new Error("Player not ready yet");
   }
-  return { status: state, url: lastUrl, meta: lastMeta, position: seconds };
+  return { status: state, url: lastUrl, meta: lastMeta, position: targetSec };
+}
+
+export function getVolume() {
+  return currentVolume;
 }
 
 export async function setVolume(level) {
   const vol = Math.max(0, Math.min(100, Number(level)));
   if (Number.isNaN(vol)) throw new Error("Volume must be a number 0-100");
-  // If nothing is playing, just acknowledge without error — UI stays responsive
-  if (!playerProcess) return { status: state, url: lastUrl, meta: lastMeta, volume: vol };
-  // If IPC isn't ready yet (mpv still starting), acknowledge silently
-  try {
-    await sendMpv({ command: ["set_property", "volume", vol] });
-  } catch {
-    // IPC not connected yet — non-fatal, mpv will use its default volume
+  currentVolume = Math.round(vol);
+
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await sendMpv({ command: ["set_property", "volume", currentVolume] });
+    } catch {}
+  } else if (ipcClient && !ipcClient.destroyed) {
+    try {
+      await sendMpv({ command: ["set_property", "volume", currentVolume] });
+    } catch {}
   }
-  return { status: state, url: lastUrl, meta: lastMeta, volume: vol };
+
+  return { status: state, url: lastUrl, meta: lastMeta, volume: currentVolume, muted: currentMuted };
+}
+
+export async function setMute(muted) {
+  currentMuted = typeof muted === "boolean" ? muted : !currentMuted;
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await sendMpv({ command: ["set_property", "mute", currentMuted] });
+    } catch {}
+  }
+  return { muted: currentMuted, volume: currentVolume };
+}
+
+export async function setLoopOne(enabled) {
+  currentLoopOne = Boolean(enabled);
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await sendMpv({ command: ["set_property", "loop-file", currentLoopOne ? "inf" : "no"] });
+    } catch {}
+  }
+  return { loopOne: currentLoopOne };
+}
+
+export async function setAudioSettings({
+  speed,
+  pitchCorrection,
+  pitchSemitones,
+  reverbMix,
+  reverbDecay,
+  reverbDelay,
+  vibe,
+  loudnorm
+} = {}) {
+  if (vibe === "slowed") {
+    currentVibe = "slowed";
+    currentSpeed = 0.85;
+    currentPitchCorrection = false;
+    currentPitchSemitones = 0;
+    currentReverbMix = 48;
+    currentReverbDecay = 0.62;
+    currentReverbDelay = 68;
+  } else if (vibe === "nightcore") {
+    currentVibe = "nightcore";
+    currentSpeed = 1.22;
+    currentPitchCorrection = false;
+    currentPitchSemitones = 0;
+    currentReverbMix = 0;
+    currentReverbDecay = 0.45;
+    currentReverbDelay = 60;
+  } else if (vibe === "normal") {
+    currentVibe = "normal";
+    currentSpeed = 1.0;
+    currentPitchCorrection = true;
+    currentPitchSemitones = 0;
+    currentReverbMix = 0;
+    currentReverbDecay = 0.45;
+    currentReverbDelay = 60;
+  } else if (vibe === "custom") {
+    currentVibe = "custom";
+  }
+
+  // Fine-grained overrides (applied AFTER preset defaults so user can customize Slowed+Reverb / Nightcore!)
+  if (speed !== undefined && speed !== null) {
+    const parsedSpeed = Number(speed);
+    if (Number.isFinite(parsedSpeed)) {
+      currentSpeed = Math.round(Math.max(0.5, Math.min(2.0, parsedSpeed)) * 100) / 100;
+    }
+  }
+
+  if (typeof pitchCorrection === "boolean") {
+    currentPitchCorrection = pitchCorrection;
+  }
+
+  if (pitchSemitones !== undefined && pitchSemitones !== null) {
+    const p = Number(pitchSemitones);
+    if (Number.isFinite(p)) {
+      currentPitchSemitones = Math.round(Math.max(-12, Math.min(12, p)) * 2) / 2;
+    }
+  }
+
+  if (reverbMix !== undefined && reverbMix !== null) {
+    const m = Number(reverbMix);
+    if (Number.isFinite(m)) {
+      currentReverbMix = Math.round(Math.max(0, Math.min(100, m)));
+    }
+  }
+
+  if (reverbDecay !== undefined && reverbDecay !== null) {
+    const d = Number(reverbDecay);
+    if (Number.isFinite(d)) {
+      currentReverbDecay = Math.round(Math.max(0.10, Math.min(0.90, d)) * 100) / 100;
+    }
+  }
+
+  if (reverbDelay !== undefined && reverbDelay !== null) {
+    const dl = Number(reverbDelay);
+    if (Number.isFinite(dl)) {
+      currentReverbDelay = Math.round(Math.max(20, Math.min(120, dl)));
+    }
+  }
+
+  if (typeof loudnorm === "boolean") {
+    currentLoudnorm = loudnorm;
+  }
+
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await Promise.all([
+        sendMpv({ command: ["set_property", "speed", currentSpeed] }).catch(() => {}),
+        sendMpv({ command: ["set_property", "audio-pitch-correction", currentPitchCorrection] }).catch(() => {}),
+        sendMpv({ command: ["set_property", "af", buildAfArg(true)] }).catch(() => {})
+      ]);
+    } catch {}
+  }
+
+  return {
+    speed: currentSpeed,
+    pitchCorrection: currentPitchCorrection,
+    pitchSemitones: currentPitchSemitones,
+    reverbMix: currentReverbMix,
+    reverbDecay: currentReverbDecay,
+    reverbDelay: currentReverbDelay,
+    vibe: currentVibe,
+    loudnorm: currentLoudnorm
+  };
+}
+
+export async function setEq(input) {
+  if (typeof input === "string") {
+    currentEq = input.trim();
+    currentEqBands = [0, 0, 0, 0, 0];
+    currentEqPreset = currentEq ? "custom" : "flat";
+  } else if (input && typeof input === "object") {
+    if (Array.isArray(input.bands) && input.bands.length === 5) {
+      currentEqBands = input.bands.map(v => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(-12, Math.min(12, Math.round(n * 10) / 10)) : 0;
+      });
+      currentEq = typeof input.filters === "string" ? input.filters.trim() : "";
+      if (typeof input.preset === "string" && input.preset.trim()) {
+        currentEqPreset = input.preset.trim();
+      } else {
+        currentEqPreset = currentEqBands.every(b => b === 0) ? "flat" : "custom";
+      }
+    } else if (typeof input.filters === "string") {
+      currentEq = input.filters.trim();
+      currentEqBands = [0, 0, 0, 0, 0];
+      currentEqPreset = (typeof input.preset === "string" && input.preset.trim())
+        ? input.preset.trim()
+        : (currentEq ? "custom" : "flat");
+    } else if (typeof input.preset === "string") {
+      currentEqPreset = input.preset.trim() || "flat";
+      if (currentEqPreset === "flat") {
+        currentEq = "";
+        currentEqBands = [0, 0, 0, 0, 0];
+      }
+    }
+  } else {
+    currentEq = "";
+    currentEqBands = [0, 0, 0, 0, 0];
+    currentEqPreset = "flat";
+  }
+
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      if (!ipcClient || ipcClient.destroyed) await connectIpc(15);
+      await sendMpv({ command: ["set_property", "af", buildAfArg()] });
+    } catch (err) {
+      console.error("[eq] Failed to apply EQ:", err.message);
+    }
+  }
+
+  return {
+    eq: currentEq,
+    bands: [...currentEqBands],
+    preset: currentEqPreset
+  };
+}
+
+export async function setAbLoop({ a, b, clear } = {}) {
+  if (clear === true) {
+    abLoop = { a: null, b: null };
+  } else {
+    if (a === null) {
+      abLoop.a = null;
+    } else if (a !== undefined) {
+      const na = Number(a);
+      if (Number.isFinite(na) && na >= 0) abLoop.a = Math.round(na * 100) / 100;
+    }
+
+    if (b === null) {
+      abLoop.b = null;
+    } else if (b !== undefined) {
+      const nb = Number(b);
+      if (Number.isFinite(nb) && nb >= 0) abLoop.b = Math.round(nb * 100) / 100;
+    }
+
+    if (abLoop.a !== null && abLoop.b !== null && abLoop.b <= abLoop.a) {
+      if (abLoop.b < abLoop.a) {
+        const tmp = abLoop.a;
+        abLoop.a = abLoop.b;
+        abLoop.b = tmp;
+      } else {
+        abLoop.b = null;
+      }
+    }
+  }
+
+  if (playerProcess && !playerProcess.killed) {
+    try {
+      await Promise.all([
+        sendMpv({ command: ["set_property", "ab-loop-a", abLoop.a !== null ? abLoop.a : "no"] }).catch(() => {}),
+        sendMpv({ command: ["set_property", "ab-loop-b", abLoop.b !== null ? abLoop.b : "no"] }).catch(() => {})
+      ]);
+    } catch {}
+  }
+
+  return { a: abLoop.a, b: abLoop.b };
+}
+
+export async function importPlaylistUrl(rawUrl) {
+  if (!YT_CMD) throw new Error("yt-dlp not found");
+  if (!rawUrl || typeof rawUrl !== "string") throw new Error("Playlist URL is required");
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error("Invalid playlist URL");
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Playlist URL must use http or https");
+  }
+
+  if (!ALLOWED_YT_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error("Only YouTube playlist URLs are supported");
+  }
+
+  const data = await new Promise((resolve, reject) => {
+    const chunks = [];
+    const errChunks = [];
+    const proc = spawn(
+      YT_CMD,
+      ["--flat-playlist", "-J", "--playlist-end", "100", "--no-warnings", parsed.toString()],
+      { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+    );
+    proc.stdout.on("data", d => chunks.push(d));
+    proc.stderr.on("data", d => errChunks.push(d));
+    proc.on("error", err => reject(err));
+    proc.on("close", code => {
+      if (code !== 0) {
+        return reject(new Error(Buffer.concat(errChunks).toString().trim() || "Failed to import YouTube playlist"));
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString()));
+      } catch {
+        reject(new Error("Invalid JSON returned by yt-dlp"));
+      }
+    });
+  });
+
+  const title = data?.title || data?.playlist_title || "Imported Playlist";
+  const rawEntries = Array.isArray(data?.entries) ? data.entries : (data?.id ? [data] : []);
+  const tracks = [];
+
+  for (const entry of rawEntries) {
+    if (!entry || typeof entry.id !== "string" || !YT_ID_RE.test(entry.id)) continue;
+    const durationSeconds = typeof entry.duration === "number" ? entry.duration : null;
+    tracks.push({
+      id: entry.id,
+      title: entry.title || "Untitled",
+      uploader: entry.uploader || entry.channel || data?.uploader || "",
+      duration: formatDuration(durationSeconds, entry.duration_string || null),
+      thumbnail: `https://i.ytimg.com/vi/${entry.id}/hqdefault.jpg`
+    });
+  }
+
+  return { title, tracks };
 }
 
 export async function getStatus() {
   let position = null;
   let duration = lastMeta?.durationSeconds ?? null;
+  let telemetry = {
+    codec: null,
+    bitrateKbps: null,
+    sampleRateHz: null,
+    buffering: false
+  };
 
-  if (playerProcess) {
-    // Ensure IPC is connected — retry if previous connect failed
+  if (playerProcess && !playerProcess.killed && (state === "playing" || state === "paused")) {
     if (!ipcClient || ipcClient.destroyed) {
       try { await connectIpc(10); } catch {}
     }
     if (ipcClient && !ipcClient.destroyed) {
       try {
-        const [posResp, durResp] = await Promise.all([
+        const [
+          pauseResp,
+          posResp,
+          durResp,
+          codecResp,
+          bitrateResp,
+          sampleRateResp,
+          bufferingResp,
+          idleActiveResp,
+          coreIdleResp
+        ] = await Promise.all([
+          sendMpv({ command: ["get_property", "pause"] }, true).catch(() => null),
           sendMpv({ command: ["get_property", "time-pos"] }, true).catch(() => null),
           sendMpv({ command: ["get_property", "duration"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "audio-codec-name"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "audio-bitrate"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "audio-params/samplerate"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "paused-for-cache"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "idle-active"] }, true).catch(() => null),
+          sendMpv({ command: ["get_property", "core-idle"] }, true).catch(() => null)
         ]);
-        if (typeof posResp?.data === "number") position = posResp.data;
+
+        const idleActive = idleActiveResp?.data === true;
+        const coreIdle = coreIdleResp?.data === true;
+
+        if (idleActive && mpvFileLoaded && !switchingTrackGuard && state === "playing") {
+          state = "idle";
+          mpvFileLoaded = false;
+        } else if (typeof pauseResp?.data === "boolean" && (state === "playing" || state === "paused")) {
+          state = pauseResp.data ? "paused" : "playing";
+        }
+        if (typeof posResp?.data === "number") {
+          position = posResp.data;
+          mpvClock.pos = position;
+          mpvClock.at = performance.now();
+          mpvClock.valid = true;
+        }
         if (typeof durResp?.data === "number" && durResp.data > 0) {
           duration = durResp.data;
-          // Keep lastMeta duration in sync with what mpv actually reports
           if (lastMeta) lastMeta.durationSeconds = duration;
         }
+
+        const codec = typeof codecResp?.data === "string" && codecResp.data
+          ? codecResp.data
+          : (cachedTelemetry?.codec ?? null);
+        const bitrateKbps = typeof bitrateResp?.data === "number" && bitrateResp.data > 0
+          ? Math.round(bitrateResp.data / 1000)
+          : (cachedTelemetry?.bitrateKbps ?? null);
+        const sampleRateHz = typeof sampleRateResp?.data === "number" && sampleRateResp.data > 0
+          ? sampleRateResp.data
+          : (cachedTelemetry?.sampleRateHz ?? null);
+        const pausedForCache = typeof bufferingResp?.data === "boolean" ? bufferingResp.data : false;
+        const buffering = Boolean(
+          pausedForCache ||
+          (state === "playing" && (idleActive || coreIdle || position === null || !mpvFileLoaded))
+        );
+
+        telemetry = { codec, bitrateKbps, sampleRateHz, buffering };
+        cachedTelemetry = telemetry;
       } catch {}
     }
   }
 
-  // Cap position at duration to prevent overrun display
   if (position !== null && duration !== null) {
     position = Math.min(position, duration);
   }
@@ -554,14 +1682,28 @@ export async function getStatus() {
     backend: playerProcess ? "mpv+yt-dlp" : null,
     meta: lastMeta,
     position,
-    durationSeconds: duration
+    durationSeconds: duration,
+    volume: currentVolume,
+    muted: currentMuted,
+    speed: currentSpeed,
+    pitchCorrection: currentPitchCorrection,
+    pitchSemitones: currentPitchSemitones,
+    reverbMix: currentReverbMix,
+    reverbDecay: currentReverbDecay,
+    reverbDelay: currentReverbDelay,
+    vibe: currentVibe,
+    loopOne: currentLoopOne,
+    loudnorm: currentLoudnorm,
+    eqBands: [...currentEqBands],
+    eqPreset: currentEqPreset,
+    abLoop: { ...abLoop },
+    telemetry
   };
 }
 
 export async function search(query, limit = 30) {
   if (!query?.trim()) throw new Error("Search query is required");
 
-  // Use ytsearch{N}: standard YouTube search, universally supported.
   const safeLimit = Math.min(limit, YTSEARCH_MAX);
   const key = `${safeLimit}:${query}`;
   const cached = searchCache.get(key);
@@ -573,7 +1715,6 @@ export async function search(query, limit = 30) {
   );
   const entries = Array.isArray(data.entries) ? data.entries : [];
 
-  // Words that strongly indicate non-original content
   const JUNK_PATTERN = /\b(reaction|reacts?|reacting|review|cover|covered|covers|compilation|mix(?:ed)?|mashup|parody|tribute|responds?|karaoke|tutorial|how to|lesson|drum|bass|guitar|piano|violin)\b/i;
 
   const results = entries
@@ -594,13 +1735,11 @@ export async function search(query, limit = 30) {
       if (!item.id || !item.title) return false;
       const dur = item.durationSeconds;
       if (dur != null && (dur < 20 || dur > 1800)) return false;
-      // Deprioritize (but don't hard-remove) junk titles — we'll sort them to the end
       return true;
     })
     .sort((a, b) => {
-      // Push junk results to the bottom, keep originals at top
-      const aJunk = JUNK_PATTERN.test(a.title || '');
-      const bJunk = JUNK_PATTERN.test(b.title || '');
+      const aJunk = JUNK_PATTERN.test(a.title || "");
+      const bJunk = JUNK_PATTERN.test(b.title || "");
       return aJunk - bJunk;
     })
     .slice(0, limit);
@@ -613,25 +1752,23 @@ export async function related(title, uploader, limit = 8) {
   if (!YT_CMD) throw new Error("yt-dlp not found");
 
   const seenTitles = new Set([title.toLowerCase()]);
-  const seenUploaders = new Map(); // uploader → count, cap at 2 per artist
+  const seenUploaders = new Map();
 
   const cleanTitle = title.replace(/\(.*?\)|\[.*?\]|official|video|audio|lyrics|hd|4k/gi, "").trim();
   const genreKeywords = extractGenreKeywords(title);
 
-  // Build targeted queries
   const queries = [];
-  if (uploader) queries.push({ q: `${uploader} music`, weight: 3, type: 'artist' });
-  if (genreKeywords.length) queries.push({ q: genreKeywords.slice(0, 2).join(" ") + " music", weight: 2, type: 'genre' });
-  queries.push({ q: cleanTitle.substring(0, 40), weight: 1, type: 'similar' });
-  if (uploader && genreKeywords.length) queries.push({ q: `${uploader} ${genreKeywords[0]}`, weight: 2, type: 'artist-genre' });
+  if (uploader) queries.push({ q: `${uploader} music`, weight: 3, type: "artist" });
+  if (genreKeywords.length) queries.push({ q: genreKeywords.slice(0, 2).join(" ") + " music", weight: 2, type: "genre" });
+  queries.push({ q: cleanTitle.substring(0, 40), weight: 1, type: "similar" });
+  if (uploader && genreKeywords.length) queries.push({ q: `${uploader} ${genreKeywords[0]}`, weight: 2, type: "artist-genre" });
 
   const fetchCount = Math.min(limit + 8, YTSEARCH_MAX);
   const rawResults = await Promise.allSettled(
     queries.map(({ q }) => search(q, fetchCount))
   ).then(rs => rs.map((r, i) => ({ results: r.status === "fulfilled" ? r.value : [], weight: queries[i].weight })));
 
-  // Score and deduplicate
-  const scored = new Map(); // id → { item, score }
+  const scored = new Map();
   for (const { results, weight } of rawResults) {
     for (const item of results) {
       if (!item.id || !item.title) continue;
@@ -639,20 +1776,19 @@ export async function related(title, uploader, limit = 8) {
       if (seenTitles.has(titleKey)) continue;
 
       if (scored.has(item.id)) {
-        scored.get(item.id).score += weight * 0.5; // Boost items appearing in multiple queries
+        scored.get(item.id).score += weight * 0.5;
       } else {
         scored.set(item.id, { item, score: weight });
       }
     }
   }
 
-  // Sort by score, then cap artists at 2 results each for variety
   const sorted = [...scored.values()].sort((a, b) => b.score - a.score);
   const final = [];
   for (const { item } of sorted) {
-    const uploaderKey = (item.uploader || '').toLowerCase();
+    const uploaderKey = (item.uploader || "").toLowerCase();
     const uploaderCount = seenUploaders.get(uploaderKey) || 0;
-    if (uploaderCount >= 2) continue; // Max 2 songs per artist
+    if (uploaderCount >= 2) continue;
     const titleKey = item.title.toLowerCase();
     if (seenTitles.has(titleKey)) continue;
     seenTitles.add(titleKey);
@@ -683,35 +1819,6 @@ function extractGenreKeywords(title) {
     if (lowerTitle.includes(genre)) keywords.push(genre);
   }
   const yearMatch = title.match(/\b(19\d{2}|20\d{2})\b/);
-  if (yearMatch) keywords.push((Math.floor(parseInt(yearMatch[1]) / 10) * 10) + "s");
+  if (yearMatch) keywords.push((Math.floor(parseInt(yearMatch[1], 10) / 10) * 10) + "s");
   return keywords;
-}
-
-export async function setEq(afString) {
-  currentEq = afString || ""; // Always save for future spawns
-
-  if (!playerProcess) {
-    // No player running — saved above, will apply on next spawn via --af=
-    return { status: state, af: afString || '', skipped: true, reason: 'no player' };
-  }
-
-  // Ensure IPC is connected — mpv may still be starting up
-  try {
-    if (!ipcClient) await connectIpc(25); // 25 × 80ms = 2s max wait
-  } catch (err) {
-    console.error("[eq] IPC not ready:", err.message);
-    return { status: state, af: afString || '', skipped: true, reason: 'IPC not ready' };
-  }
-
-  try {
-    if (!afString || afString.trim() === '') {
-      await sendMpv({ command: ["af", "clr", ""] });
-    } else {
-      await sendMpv({ command: ["af", "set", afString] });
-    }
-    return { status: state, af: afString || '' };
-  } catch (err) {
-    console.error("[eq] Failed to apply EQ:", err.message);
-    return { status: state, af: afString || '', skipped: true, reason: err.message };
-  }
 }
