@@ -1,5 +1,39 @@
+# Dependencies & release build outputs
 node_modules/
+dist/
+
+# Local first-run downloaded binaries (portable Windows launcher)
+bin/
+node/
+
+# Android build artifacts, caches & signing keys
+android/.gradle/
+android/build/
+android/app/build/
+android/.cxx/
+android/.idea/
+android/local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# Environment & secrets
 .env
-*.log
+.env.*
+!.env.example
+
+# Local user data (auto-generated at runtime)
 listening-history.json
 playlists.json
+favorites.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor, agent & OS files
+.agents/
+.DS_Store
+Thumbs.db
+Desktop.ini
