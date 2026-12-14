@@ -1,13 +1,15 @@
 {
   "name": "resonance",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "src/server.js",
   "description": "Resonance — YouTube music player with AI-powered recommendations",
   "scripts": {
     "start": "node src/server.js",
     "cli": "node src/index.js",
-    "lint": "node --check src/index.js src/player.js src/server.js"
+    "lint": "node .agents/plugins/resonance-devkit/scripts/verify.mjs",
+    "build:release": "node scripts/build-release.mjs",
+    "build:android": "node scripts/build-android.mjs"
   },
   "engines": {
     "node": ">=18"
