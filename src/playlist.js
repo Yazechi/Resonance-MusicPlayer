@@ -4,6 +4,9 @@ import { fileURLToPath } from "url";
 import crypto from "crypto";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLAYLISTS_PATH = path.join(__dirname, "..", "playlists.json");
+const FAVORITES_PATH = path.join(__dirname, "..", "favorites.json");
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 /**
  * Derive a stable, non-expiring thumbnail URL from a YouTube video ID.
@@ -11,18 +14,32 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  * The standard i.ytimg.com/vi/{id}/mqdefault.jpg never expires.
  */
 function stableThumbnail(id, fallbackUrl) {
-  if (id && /^[A-Za-z0-9_-]{11}$/.test(id)) {
+  if (id && YT_ID_RE.test(id)) {
     return `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
   }
   return fallbackUrl || null;
 }
-const PLAYLISTS_PATH = path.join(__dirname, "..", "playlists.json");
+
+function writeJsonAtomic(filePath, data) {
+  const payload = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Fallback if rename is momentarily blocked on Windows
+    try { fs.unlinkSync(tmpPath); } catch {}
+    fs.writeFileSync(filePath, payload, "utf8");
+  }
+}
+
+/* ---- Playlists state ---- */
 
 let playlists = [];
 try {
-  playlists = JSON.parse(fs.readFileSync(PLAYLISTS_PATH, "utf8"));
+  const loaded = JSON.parse(fs.readFileSync(PLAYLISTS_PATH, "utf8"));
+  playlists = Array.isArray(loaded) ? loaded : [];
 } catch (e) {
-  // ENOENT on first run is expected — don't warn
   if (e.code !== "ENOENT") {
     console.error("[playlist] Failed to parse playlists.json, starting fresh:", e.message);
   }
@@ -33,15 +50,44 @@ let saveTimeout = null;
 
 function save(immediate = false) {
   if (immediate) {
-    try { fs.writeFileSync(PLAYLISTS_PATH, JSON.stringify(playlists, null, 2)); }
+    try { writeJsonAtomic(PLAYLISTS_PATH, playlists); }
     catch (e) { console.error("[playlist] Failed to save:", e.message); }
     return;
   }
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = setTimeout(() => {
     saveTimeout = null;
-    try { fs.writeFileSync(PLAYLISTS_PATH, JSON.stringify(playlists, null, 2)); }
+    try { writeJsonAtomic(PLAYLISTS_PATH, playlists); }
     catch (e) { console.error("[playlist] Failed to save:", e.message); }
+  }, 300);
+}
+
+/* ---- Favorites state ---- */
+
+let favorites = [];
+try {
+  const loaded = JSON.parse(fs.readFileSync(FAVORITES_PATH, "utf8"));
+  favorites = Array.isArray(loaded) ? loaded : [];
+} catch (e) {
+  if (e.code !== "ENOENT") {
+    console.error("[playlist] Failed to parse favorites.json, starting fresh:", e.message);
+  }
+  favorites = [];
+}
+
+let favSaveTimeout = null;
+
+function saveFavorites(immediate = false) {
+  if (immediate) {
+    try { writeJsonAtomic(FAVORITES_PATH, favorites); }
+    catch (e) { console.error("[playlist] Failed to save favorites:", e.message); }
+    return;
+  }
+  if (favSaveTimeout) clearTimeout(favSaveTimeout);
+  favSaveTimeout = setTimeout(() => {
+    favSaveTimeout = null;
+    try { writeJsonAtomic(FAVORITES_PATH, favorites); }
+    catch (e) { console.error("[playlist] Failed to save favorites:", e.message); }
   }, 300);
 }
 
@@ -49,39 +95,90 @@ function generateId() {
   return crypto.randomBytes(8).toString("hex");
 }
 
+function normalizeTrack(track) {
+  return {
+    ...track,
+    thumbnail: stableThumbnail(track.id, track.thumbnail)
+  };
+}
+
+function parseDurationToSeconds(duration, durationSeconds) {
+  if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
+    return Math.max(0, Math.round(durationSeconds));
+  }
+  if (typeof duration === "number" && Number.isFinite(duration)) {
+    return Math.max(0, Math.round(duration));
+  }
+  if (typeof duration === "string" && duration.includes(":")) {
+    const parts = duration.split(":").map(Number);
+    if (parts.every(n => Number.isFinite(n))) {
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+  }
+  return -1;
+}
+
+/* ---- Playlist API ---- */
+
 export function listPlaylists() {
-  return playlists.map(({ id, name, description, tracks, coverUrl, createdAt, updatedAt }) => ({
-    id, name, description,
-    trackCount: tracks.length,
-    // coverUrl: first track thumbnail for quick display without fetching all tracks
-    coverUrl: coverUrl || tracks.find(t => t.thumbnail)?.thumbnail || null,
-    createdAt, updatedAt
-  }));
+  return playlists.map(({ id, name, description, tracks = [], coverUrl, createdAt, updatedAt }) => {
+    const normalizedThumbs = tracks
+      .map(t => stableThumbnail(t.id, t.thumbnail))
+      .filter(Boolean);
+    const previewThumbs = [...new Set(normalizedThumbs)].slice(0, 4);
+    const stableCover = previewThumbs[0] || coverUrl || null;
+    return {
+      id,
+      name,
+      description,
+      trackCount: tracks.length,
+      trackIds: tracks.map(t => t.id),
+      coverUrl: stableCover,
+      previewThumbs,
+      createdAt,
+      updatedAt
+    };
+  });
 }
 
 export function getPlaylist(id) {
   const pl = playlists.find(p => p.id === id);
   if (!pl) throw new Error("Playlist not found");
-  return pl;
+  const normalizedTracks = (pl.tracks || []).map(normalizeTrack);
+  const stableCover = normalizedTracks.find(t => t.thumbnail)?.thumbnail || pl.coverUrl || null;
+  return {
+    ...pl,
+    coverUrl: stableCover,
+    tracks: normalizedTracks
+  };
 }
 
 export function createPlaylist(name, description = "") {
   if (!name?.trim()) throw new Error("Playlist name is required");
   const now = Date.now();
-  const pl = { id: generateId(), name: name.trim(), description: description.trim(), tracks: [], coverUrl: null, createdAt: now, updatedAt: now };
+  const pl = {
+    id: generateId(),
+    name: name.trim(),
+    description: typeof description === "string" ? description.trim() : "",
+    tracks: [],
+    coverUrl: null,
+    createdAt: now,
+    updatedAt: now
+  };
   playlists.push(pl);
   save();
-  return pl;
+  return getPlaylist(pl.id);
 }
 
 export function updatePlaylist(id, updates) {
   const pl = playlists.find(p => p.id === id);
   if (!pl) throw new Error("Playlist not found");
-  if (updates.name !== undefined) pl.name = updates.name.trim();
-  if (updates.description !== undefined) pl.description = updates.description.trim();
+  if (updates.name !== undefined) pl.name = String(updates.name).trim();
+  if (updates.description !== undefined) pl.description = String(updates.description).trim();
   pl.updatedAt = Date.now();
   save();
-  return pl;
+  return getPlaylist(pl.id);
 }
 
 export function deletePlaylist(id) {
@@ -106,11 +203,50 @@ export function addTrack(playlistId, track) {
     thumbnail: thumb,
     addedAt: Date.now()
   });
-  // If playlist has no cover, use the first track's stable thumbnail
   if (!pl.coverUrl && thumb) pl.coverUrl = thumb;
   pl.updatedAt = Date.now();
   save();
-  return pl;
+  return getPlaylist(pl.id);
+}
+
+export function bulkAddTracks(playlistId, tracks) {
+  const pl = playlists.find(p => p.id === playlistId);
+  if (!pl) throw new Error("Playlist not found");
+  if (!Array.isArray(tracks)) throw new Error("tracks must be an array");
+
+  const existingIds = new Set(pl.tracks.map(t => t.id));
+  const now = Date.now();
+  let importedCount = 0;
+
+  for (const track of tracks) {
+    if (!track || typeof track.id !== "string" || !track.id.trim()) continue;
+    if (!track.title || typeof track.title !== "string") continue;
+    const trackId = track.id.trim();
+    if (existingIds.has(trackId)) continue;
+
+    existingIds.add(trackId);
+    const thumb = stableThumbnail(trackId, track.thumbnail);
+    pl.tracks.push({
+      id: trackId,
+      title: track.title.trim(),
+      uploader: typeof track.uploader === "string" ? track.uploader.trim() : "",
+      duration: track.duration || null,
+      thumbnail: thumb,
+      addedAt: now + importedCount
+    });
+    if (!pl.coverUrl && thumb) pl.coverUrl = thumb;
+    importedCount++;
+  }
+
+  if (importedCount > 0) {
+    pl.updatedAt = Date.now();
+    save();
+  }
+
+  return {
+    playlist: getPlaylist(pl.id),
+    importedCount
+  };
 }
 
 export function removeTrack(playlistId, trackId) {
@@ -119,9 +255,11 @@ export function removeTrack(playlistId, trackId) {
   const idx = pl.tracks.findIndex(t => t.id === trackId);
   if (idx === -1) throw new Error("Track not found in playlist");
   pl.tracks.splice(idx, 1);
+  const firstThumb = pl.tracks.map(t => stableThumbnail(t.id, t.thumbnail)).find(Boolean) || null;
+  pl.coverUrl = firstThumb;
   pl.updatedAt = Date.now();
   save();
-  return pl;
+  return getPlaylist(pl.id);
 }
 
 export function reorderTrack(playlistId, trackId, newIndex) {
@@ -134,5 +272,71 @@ export function reorderTrack(playlistId, trackId, newIndex) {
   pl.tracks.splice(clamped, 0, track);
   pl.updatedAt = Date.now();
   save();
-  return pl;
+  return getPlaylist(pl.id);
+}
+
+export function exportPlaylistM3U(id) {
+  const pl = getPlaylist(id);
+  const sanitize = (s) => String(s || "").replace(/[\r\n]+/g, " ").trim();
+  const lines = ["#EXTM3U", `#PLAYLIST:${sanitize(pl.name)}`];
+  for (const track of pl.tracks) {
+    const secs = parseDurationToSeconds(track.duration, track.durationSeconds);
+    const uploader = sanitize(track.uploader);
+    const title = sanitize(track.title);
+    const label = uploader ? `${uploader} - ${title}` : title;
+    const url = YT_ID_RE.test(track.id)
+      ? `https://www.youtube.com/watch?v=${track.id}`
+      : track.id;
+    lines.push(`#EXTINF:${secs},${label}`);
+    lines.push(url);
+  }
+  return lines.join("\n") + "\n";
+}
+
+/* ---- Favorites API ---- */
+
+export function listFavorites() {
+  return favorites.map(f => ({
+    id: f.id,
+    title: f.title,
+    uploader: f.uploader || "",
+    duration: f.duration || null,
+    thumbnail: stableThumbnail(f.id, f.thumbnail),
+    addedAt: f.addedAt || 0
+  }));
+}
+
+export function isFavorite(id) {
+  if (!id) return false;
+  return favorites.some(f => f.id === id);
+}
+
+export function toggleFavorite(track) {
+  if (!track?.id || typeof track.id !== "string") {
+    throw new Error("Track must have id");
+  }
+  const trackId = track.id.trim();
+  const existingIdx = favorites.findIndex(f => f.id === trackId);
+  let favState;
+
+  if (existingIdx !== -1) {
+    favorites.splice(existingIdx, 1);
+    favState = false;
+  } else {
+    favorites.unshift({
+      id: trackId,
+      title: track.title || "Untitled",
+      uploader: track.uploader || "",
+      duration: track.duration || null,
+      thumbnail: stableThumbnail(trackId, track.thumbnail),
+      addedAt: Date.now()
+    });
+    favState = true;
+  }
+
+  saveFavorites();
+  return {
+    isFavorite: favState,
+    favorites: listFavorites()
+  };
 }
