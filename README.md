@@ -1,489 +1,144 @@
-# 🎵 Resonance
+# Resonance
 
-A full-featured web-based music player that streams audio from YouTube, powered by `yt-dlp` + `mpv` with AI-driven song recommendations via Google Gemini.
+A distraction-free YouTube music player for **Windows** and **Android** — featuring a Studio Hardware interface, real-time beat-reactive visualizers, an adjustable Audio Studio (Slowed + Reverb, Nightcore, Pitch, Reverb, 5-Band EQ), synced lyrics, live listening insights, and an optional Gemini AI Music Curator.
 
-![Node.js](https://img.shields.io/badge/Node.js-18%2B-green)
+![Version](https://img.shields.io/badge/release-v1.0.0-FF4F17)
+![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0D0E10)
+![Android](https://img.shields.io/badge/Android-8.0%2B-22C55E)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 ---
 
-## ✨ Features
+## Download & Install
 
-| Feature | Description |
-|---------|-------------|
-| 🔍 **YouTube Search** | Search millions of songs by title, artist, or keywords with paginated results |
-| 🎶 **Audio Streaming** | High-quality audio playback via mpv with no video overhead |
-| ⏯️ **Full Playback Controls** | Play, pause, resume, stop, seek, and volume — all from the browser |
-| 📊 **Animated Visualizer** | Wave-based audio visualizer that responds to playback state |
-| 🕐 **Progress Slider** | Draggable timeline with real-time position tracking and seek |
-| 🤖 **AI Recommendations** | Chat with Resonance AI to discover songs by mood, genre, or vibe |
-| 📝 **Listening History** | Automatically tracks plays to personalize future AI suggestions |
-| 🎵 **Related Music** | Sidebar with similar songs based on the currently playing track |
-| 📋 **Playlists** | Create, edit, and delete playlists; add, remove, and reorder tracks |
-| 🔀 **Queue** | Add songs to a temporary play queue without saving to a playlist |
-| 💻 **CLI Mode** | Command-line interface for quick terminal-based playback |
-| 🔌 **Stdio Server** | JSON-over-stdio protocol for integration with Copilot CLI or other tools |
+Grab the latest installers from the **[Releases](../../releases/latest)** page.
 
----
+### Windows (10 / 11, 64-bit)
 
-## 📋 Prerequisites
+Choose either the installer or the portable version:
 
-You need **four tools** installed before running the app:
+- **Installer — `Resonance-Setup-v1.0.0-win-x64.exe`** *(Recommended)*
+  1. Download and double-click `Resonance-Setup-v1.0.0-win-x64.exe`.
+  2. Click **Install** — no administrator permissions required. It creates Start Menu and Desktop shortcuts and keeps your existing playlists, favorites, history, and settings whenever you upgrade.
+- **Portable — `Resonance-v1.0.0-win-x64-portable.zip`**
+  1. Extract the `.zip` archive to any folder.
+  2. Double-click **`Resonance.exe`**.
 
-### 1. Node.js (v18 or higher)
+**What happens on first launch:**
+- Resonance checks whether its required media components are already installed on your PC. Anything already available on your system is reused automatically and **never downloaded again**.
+- If any component is missing, a setup window downloads only what is needed while showing live progress (MB downloaded, percentage, and speed).
+- Once ready, Resonance runs quietly in your **Windows System Tray** (right-click the tray icon to open the player, configure your AI key, check components, restart, or exit cleanly).
 
-```powershell
-# Check if installed
-node --version
+### Android (8.0 and newer)
 
-# Install via winget (Windows)
-winget install OpenJS.NodeJS
-```
+- **Standalone App — `Resonance-v1.0.0-android.apk`**
+  1. Download `Resonance-v1.0.0-android.apk` on your Android phone or tablet.
+  2. Tap the downloaded file and allow **Install unknown apps** for your browser or file manager if prompted.
+  3. Open **Resonance** — it runs completely standalone on your phone with no PC required, including background playback and lock-screen / Bluetooth media controls.
 
-Or download from https://nodejs.org/
-
-### 2. yt-dlp (YouTube downloader)
-
-```powershell
-# Check if installed
-yt-dlp --version
-
-# Install via winget (Windows)
-winget install yt-dlp.yt-dlp
-```
-
-Or download from https://github.com/yt-dlp/yt-dlp/releases
-
-### 3. mpv (media player)
-
-```powershell
-# Check if installed
-mpv --version
-
-# Install via Microsoft Store (Windows)
-winget install 9P3JFR0CLLL6
-```
-
-Or download from https://mpv.io/installation/
-
-### 4. FFmpeg (audio processing)
-
-```powershell
-# Check if installed
-ffmpeg -version
-
-# Usually installed automatically with yt-dlp
-# If not:
-winget install Gyan.FFmpeg
-```
-
-> ⚠️ **Important:** After installing via winget, **restart your terminal** so the new binaries are on PATH. The app also has built-in fallback paths for common winget install locations.
+> You can verify any download against the **`SHA256SUMS-v1.0.0.txt`** file included with the release.
 
 ---
 
-## 🚀 Setup
+## Features
 
-### Step 1 — Clone or download the project
+### Studio Hardware Interface
+- Switch between **Dark Chassis** and **Light Stone** themes at any time.
+- Clean docked playback bar, collapsible side drawer for **Queue**, **Lyrics**, and **AI Curator**, plus a full-screen **Listening Room** stage for distraction-free listening.
+- Responsive layout with full touch support on phones and tablets.
 
-```powershell
-git clone <repo-url>
-cd OnlineMusicPlayer
-```
+### 6-Style Beat-Reactive Audio Visualizer
+Reacts directly to live sub-bass, kick, snare, vocals, and treble across six visual styles (click the visualizer badge or press `V` on desktop to switch):
 
-### Step 2 — Install Node.js dependencies
+| Style | Look & Feel |
+|---|---|
+| **SPECTRUM** | Classic multi-band LED frequency bars with floating peak-hold caps |
+| **PULSE** | Beat-reactive concentric radial rings that punch with every kick and snare |
+| **SCOPE** | Stereo oscilloscope waveform driven by the live audio signal |
+| **MIRROR** | Symmetrical dual-mirror spectrum bars |
+| **RIBBON** | Flowing multi-layered frequency waves |
+| **VU METER** | Analog-style left/right stereo level meters with peak markers |
 
-```powershell
-npm install
-```
+### Audio Studio & Sound Effects
+Shape any track in real time without restarting playback:
+- **Presets:** Instant **Normal**, **Slowed + Reverb**, **Nightcore**, and **Studio** presets.
+- **Independent Speed & Voice Pitch:** Adjust playback speed (`0.5×` – `2.0×`) and voice pitch (`-12` to `+12` semitones) independently, or toggle **Tape Link** to lock pitch to speed like vinyl/cassette.
+- **Adjustable Reverb:** Fine-tune **Mix**, **Room Size**, and **Decay**.
+- **5-Band Equalizer & Loudness Normalization:** Sculpt bass, mids, and highs (`60 Hz` – `14 kHz`) and keep volume consistent across tracks.
+- **Sleep Timer & A-B Loop:** Fade out automatically after a timer or at the end of the current track, and loop any custom section (`A` → `B`) of a song.
 
-This installs:
-- `express` — HTTP server framework
-- `@google/generative-ai` — Google Gemini AI SDK
-- `dotenv` — Environment variable loader
+### Synced Lyrics & Manual Search
+- Automatically fetches time-synced karaoke lyrics (or plain lyrics when timed lines aren't available) from multiple free lyric sources.
+- Click any lyric line to jump straight to that moment in the song.
+- If a track has an unusual title, use the built-in **manual lyrics search** inside the Lyrics panel to find the exact song.
 
-### Step 3 — Configure AI recommendations (optional)
+### Playlists, Favorites & Queue
+- Search YouTube directly and play tracks immediately, or add them to your queue with **Play Next** / **Add to Queue**.
+- Reorder songs in your queue and playlists with smooth **drag-and-drop** on both desktop and mobile touchscreens.
+- **Favorites** heart button for one-click bookmarking.
+- **Import & Export:** Import tracks straight from YouTube links or `.m3u` / `.json` files, and back up your playlists anytime.
 
-The AI chat feature requires a **Google Gemini API key** (free tier available).
+### Live Listening Insights
+- Updates automatically as you listen — filter across **7 Days**, **30 Days**, or **All Time**.
+- View total plays, listening minutes, active streaks, discovery rate, daily/hourly/weekday charts, top tracks, top artists, and your listening persona.
+- Launch your **Top Mix** or save your most-played songs as a playlist in one click.
 
-1. Go to https://aistudio.google.com/apikey
-2. Click **Create API Key**
-3. Create a `.env` file in the project root:
-
-```
-GEMINI_API_KEY=your_api_key_here
-```
-
-> The `.env` file is gitignored and will never be committed. The AI uses `gemini-2.5-flash-lite` (free tier: 10 requests/min, 20 requests/day). The app works fine without an API key — you just won't have the AI chat feature.
-
-### Step 4 — Start the app
-
-```powershell
-npm start
-```
-
-Open your browser and go to **http://localhost:3000**
-
----
-
-## 🌐 Using the Web App
-
-### Searching for music
-
-1. Type a song title, artist name, or keywords into the search bar
-2. Press **Enter** or click **Search**
-3. Browse results (10 per page, use Next/Prev to paginate)
-4. Click **▶ Play** on any result
-5. Create Playlist and start adding songs by clicking the **+** on any search result 
-6. Add songs to queue by clicking on **+Queue**, songs in queue is not going to be saved to any playlist. 
-
-### Player view
-
-Once a song starts playing, you'll see:
-
-- **Visualizer** — Animated wave bars across the top of the player card
-- **Song info** — Title, artist, and playback status badge
-- **Progress slider** — Shows current position and total duration; drag to seek
-- **Controls** — Pause, Resume, Stop buttons
-- **Volume slider** — Adjust volume from 0 to 100
-- **← Back** — Return to search results
-- **Related sidebar** — Similar songs you can play with one click
-
-### AI chat panel
-
-1. Click the **🤖 button** in the bottom-right corner
-2. Type what you're in the mood for, for example:
-   - *"chill lo-fi for studying"*
-   - *"upbeat workout music"*
-   - *"sad songs like Adele"*
-   - *"Japanese city pop from the 80s"*
-3. The AI returns personalized suggestions based on your request and listening history
-4. Click any suggestion to **instantly play** it
-5. The AI might return something else instead of songs, since the app is relying on ytp-dlp so it might give a video and not music.
+### AI Music Curator *(Optional)*
+- Chat naturally about your mood, genre, or favorite artists and get tailored song recommendations that take your listening history into account.
+- Play any recommended track directly from chat or save an entire AI-curated set as a new playlist.
 
 ---
 
-## 💻 Using the CLI
+## Setting Up the AI Music Curator (Optional)
 
-The CLI works independently of the web server — no browser needed.
+Resonance works completely without an API key. If you want to enable the **AI Music Curator**:
 
-### Play a song
-
-```powershell
-# Search and play the first result
-node src/index.js play "bohemian rhapsody"
-
-# Play from a direct YouTube URL
-node src/index.js play "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-```
-
-### Playback controls
-
-```powershell
-node src/index.js pause          # Pause current song
-node src/index.js resume         # Resume playback
-node src/index.js stop           # Stop and kill mpv
-node src/index.js volume 50      # Set volume (0-100)
-node src/index.js status         # Show current playback info
-```
-
-### Example output
-
-```json
-{
-  "status": "playing",
-  "url": "https://...",
-  "backend": "mpv+yt-dlp",
-  "meta": {
-    "title": "Queen - Bohemian Rhapsody (Official Video)",
-    "uploader": "Queen Official",
-    "duration": "5:55",
-    "durationSeconds": 355
-  }
-}
-```
-
-> **Note:** CLI and web app share the same playback engine. If you play a song via CLI, the web UI will reflect it, and vice versa. Only one song plays at a time.
+1. Get a free API key from **[Google AI Studio](https://aistudio.google.com/apikey)**.
+2. Open the key dialog directly inside Resonance:
+   - **Windows / Web:** Click the **AI Key** button in the header or inside the **AI Curator** panel (or right-click the Windows tray icon → **Configure Gemini API Key**).
+   - **Android:** Open the **AI** tab and tap **Set API Key**.
+3. Paste your key and click **Save** — it takes effect immediately with no restart needed.
 
 ---
 
-## 🔌 Stdio Server (for Copilot CLI / MCP integration)
+## Keyboard Shortcuts (Windows / Desktop)
 
-Start a JSON-over-stdio server for programmatic control:
-
-```powershell
-node src/index.js serve
-```
-
-Send JSON commands via stdin (one per line):
-
-```json
-{"action":"play","args":{"query":"lofi beats"}}
-{"action":"pause"}
-{"action":"resume"}
-{"action":"stop"}
-{"action":"volume","args":{"level":25}}
-{"action":"status"}
-```
-
-Responses come as JSON lines on stdout:
-
-```json
-{"ok":true,"result":{"status":"playing","meta":{"title":"..."}}}
-{"ok":false,"error":"Nothing is playing"}
-```
-
-### Copilot CLI MCP config
-
-To let GitHub Copilot CLI control Resonance, add to your MCP config (`~/.config/copilot/mcp.json`):
-
-```json
-{
-  "servers": {
-    "music": {
-      "command": "node",
-      "args": ["D:\\OnlineMusicPlayer\\src\\index.js", "serve"]
-    }
-  }
-}
-```
+| Shortcut | Action |
+|---|---|
+| `Space` | Play / Pause |
+| `N` / `Shift + →` | Next track |
+| `P` / `Shift + ←` | Previous track |
+| `←` / `→` | Seek backward / forward 5 seconds |
+| `↑` / `↓` | Volume up / down |
+| `M` | Mute / Unmute |
+| `L` | Cycle repeat mode (Off / All / One) |
+| `S` | Toggle Shuffle |
+| `F` | Toggle full-screen Listening Room stage |
+| `V` | Switch visualizer style |
+| `/` | Focus search bar |
+| `Ctrl + K` | Open Command Palette |
+| `Esc` | Close active overlay or modal |
 
 ---
 
-## 🗂️ Project Structure
+## Privacy & Local Data
 
-```
-OnlineMusicPlayer/
-├── public/
-│   └── index.html          # Single-page web UI (search, player, visualizer, AI chat)
-├── src/
-│   ├── server.js            # Express HTTP server + REST API endpoints
-│   ├── player.js            # Playback engine (mpv spawn, IPC, yt-dlp search/metadata)
-│   ├── ai.js                # Google Gemini AI chat + listening history
-│   ├── playlist.js          # Playlist CRUD + track management (persisted to playlists.json)
-│   └── index.js             # CLI entry point + stdio JSON server
-├── .env                     # Gemini API key (gitignored, create manually)
-├── .gitignore               # Ignores node_modules, .env, logs
-├── listening-history.json   # Auto-generated play history (max 100 entries)
-├── playlists.json           # Auto-generated playlists data
-├── package.json             # Dependencies and scripts
-└── README.md                # This file
-```
+- **No account required** — Resonance never asks you to sign up or log in.
+- **Stored on your device** — Your playlists, favorites, listening history, and optional Gemini API key are saved locally on your PC or phone.
+- **Direct streaming** — Audio, lyrics, and optional AI chat requests go directly from your device to their respective services with no middleman server.
 
 ---
 
-## 🔧 API Reference
+## Troubleshooting
 
-All endpoints are served at `http://localhost:3000`.
-
-### Search
-
-```
-GET /api/search?q=<query>&limit=<number>
-```
-
-| Param | Default | Description |
-|-------|---------|-------------|
-| `q` | required | Search keywords |
-| `limit` | 30 | Max results (10–50) |
-
-**Response:**
-```json
-{
-  "ok": true,
-  "results": [
-    { "id": "abc123", "title": "Song Title", "uploader": "Artist", "duration": "3:45", "thumbnail": "https://..." }
-  ]
-}
-```
-
-### Play
-
-```
-POST /api/play
-Content-Type: application/json
-```
-
-**Body** (provide one of):
-```json
-{ "id": "youtube_video_id" }
-{ "url": "https://www.youtube.com/watch?v=..." }
-{ "query": "artist - song title" }
-```
-
-### Controls
-
-```
-POST /api/pause                              # Pause playback
-POST /api/resume                             # Resume playback
-POST /api/stop                               # Stop and kill mpv
-POST /api/seek    { "position": 90 }         # Seek to 90 seconds
-POST /api/volume  { "level": 50 }            # Volume 0-100
-```
-
-### Status
-
-```
-GET /api/status
-```
-
-**Response:**
-```json
-{
-  "ok": true,
-  "result": {
-    "status": "playing",
-    "position": 42.5,
-    "durationSeconds": 225,
-    "meta": { "id": "abc123", "title": "...", "uploader": "..." }
-  }
-}
-```
-
-### AI Chat
-
-```
-POST /api/chat
-Content-Type: application/json
-```
-
-**Body:**
-```json
-{ "message": "recommend me some chill jazz" }
-```
-
-**Response:**
-```json
-{
-  "ok": true,
-  "message": "Here are some smooth jazz picks for you!",
-  "suggestions": [
-    { "query": "Miles Davis - So What", "reason": "Timeless cool jazz classic" },
-    { "query": "Chet Baker - Almost Blue", "reason": "Beautifully melancholic trumpet" }
-  ]
-}
-```
-
-### Related Music
-
-```
-GET /api/related?title=<song>&uploader=<artist>
-```
-
-### Playlists
-
-```
-GET    /api/playlists                              # List all playlists
-POST   /api/playlists          { "name": "...", "description": "..." }  # Create playlist
-GET    /api/playlists/:id                          # Get playlist with tracks
-PATCH  /api/playlists/:id      { "name": "..." }   # Update playlist
-DELETE /api/playlists/:id                          # Delete playlist
-POST   /api/playlists/:id/tracks   { "id": "...", "title": "..." }  # Add track
-DELETE /api/playlists/:id/tracks/:trackId          # Remove track
-PATCH  /api/playlists/:id/tracks/:trackId/reorder  { "newIndex": 0 }  # Reorder track
-```
-
-### Queue
-
-```
-GET  /api/queue                                    # Get current queue
-POST /api/queue/sync     { "queue": [...] }        # Sync full queue from client
-POST /api/queue/reorder  { "trackId": "...", "newIndex": 0 }  # Reorder queue item
-```
-
-### Listening History
-
-```
-GET /api/history
-```
+- **Windows SmartScreen says "Windows protected your PC":** Because the installer is independently published without a paid commercial certificate, click **More info** → **Run anyway**. You can also verify the file hash against `SHA256SUMS-v1.0.0.txt`.
+- **First launch takes a moment on Windows:** Resonance only downloads missing audio components once. Subsequent launches start in under a second.
+- **A track doesn't find lyrics automatically:** Open the **Lyrics** panel and enter the clean artist and song title in the manual search bar.
+- **AI Curator says API key is missing or invalid:** Open the **AI Key** dialog in the app, paste a valid Google AI Studio key, and click **Save**.
+- **Android blocks APK installation:** Open **Settings → Apps → Special app access → Install unknown apps** and enable permission for the browser or file manager you used to download the `.apk`.
 
 ---
 
-## 🛠️ npm Scripts
+## License
 
-```powershell
-npm start        # Start the web server (http://localhost:3000)
-npm run cli      # Shortcut for the CLI (node src/index.js)
-npm run lint     # Check all source files for syntax errors
-```
-
----
-
-## ❓ Troubleshooting
-
-| Problem | Cause | Fix |
-|---------|-------|-----|
-| `yt-dlp not found` | Not on PATH | Restart terminal after install, or set PATH manually |
-| `mpv not found` | Not installed or not on PATH | `winget install 9P3JFR0CLLL6` then restart terminal |
-| `EADDRINUSE: port 3000` | Another server is already running | Find and kill it: `Get-NetTCPConnection -LocalPort 3000` then `Stop-Process -Id <PID>` |
-| `IPC connection closed` / `socket ended` | mpv process crashed or was killed | Play a new song — it will spawn a fresh mpv instance |
-| `Gemini API quota exceeded` | Free tier daily limit reached | Wait for reset (resets daily) or enable billing at https://ai.google.dev |
-| `ERR_NETWORK_CHANGED` | Your network connection reset (Wi-Fi, VPN) | Refresh the browser page once connection stabilizes |
-| Player says "Nothing is playing" | mpv exited (song ended or crashed) | Play a new song |
-| Search is slow | yt-dlp fetching 30 results | Normal — results are cached for 5 minutes so repeat searches are instant |
-| AI chat not working | Missing `.env` file or invalid API key | Create `.env` with `GEMINI_API_KEY=your_key` and restart the server |
-
----
-
-## ⚙️ How It Works Under the Hood
-
-### Architecture diagram
-
-```
-┌──────────────────────────────────────────────────────┐
-│  Browser (http://localhost:3000)                      │
-│  ┌─────────┐  ┌──────────┐  ┌─────────────────────┐ │
-│  │ Search   │  │ Player   │  │ 🤖 AI Chat Panel   │ │
-│  │ View     │  │ View     │  │                     │ │
-│  └────┬─────┘  └────┬─────┘  └──────────┬──────────┘ │
-└───────┼──────────────┼───────────────────┼────────────┘
-        │ REST API     │ REST API          │ REST API
-        ▼              ▼                   ▼
-┌──────────────────────────────────────────────────────┐
-│  Express Server (src/server.js)                       │
-│  ┌──────────────────┐  ┌───────────────────────────┐ │
-│  │  Player Engine    │  │  AI Module (src/ai.js)    │ │
-│  │  (src/player.js)  │  │  - Gemini API             │ │
-│  │  - yt-dlp search  │  │  - Listening history      │ │
-│  │  - mpv spawn      │  │  - Personalized recs      │ │
-│  │  - IPC control    │  └───────────────────────────┘ │
-│  └────────┬──────────┘                                │
-└───────────┼───────────────────────────────────────────┘
-            │
-   ┌────────┴────────┐
-   ▼                 ▼
-┌────────┐    ┌────────────┐
-│ yt-dlp │    │    mpv     │
-│ search │    │  audio     │
-│ + URL  │    │  playback  │
-│ resolve│    │  via IPC   │
-└────────┘    │  named pipe│
-              └────────────┘
-```
-
-### Playback flow
-
-1. **Search** — `yt-dlp --flat-playlist ytsearch30:<query>` returns metadata (title, artist, thumbnail, duration)
-2. **URL resolution** — `yt-dlp -f bestaudio --get-url <video>` gets the direct audio stream URL
-3. **Playback** — `mpv --no-video --input-ipc-server=\\.\pipe\copilot-music <url>` streams the audio
-4. **IPC control** — Commands (pause, seek, volume) are sent as JSON over the Windows named pipe
-5. **Status polling** — Frontend polls `/api/status` every 1 second; `requestAnimationFrame` interpolates for smooth slider updates between polls
-
-### AI recommendation flow
-
-1. User types a request in the chat panel
-2. Backend sends the message + last 5 listening history entries to Google Gemini
-3. Gemini returns JSON with a friendly message and 5–6 song suggestions (artist + title)
-4. User clicks a suggestion → plays directly via `ytsearch1:` (single result, fast)
-
-### Caching
-
-- **Search results** — Cached in memory for 5 minutes (key: query + limit)
-- **Song metadata** — Cached in memory for 5 minutes (key: video URL/ID)
-- **AI recommendations** — Cached client-side per chat session
-- **Related music** — Cached client-side by song title + artist
-
----
-
-## 📄 License
-
-MIT
+Released under the **MIT License**.
