@@ -1,10 +1,10 @@
 package com.resonance.player
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -27,20 +27,17 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Full-screen mobile Now-Playing experience inspired by YouTube Music & Studio Hardware:
- * - Dynamic album-art ambient gradient backdrop with animated color morphing
+ * Full-screen mobile Now-Playing experience inspired by Apple Music, YouTube Music & Studio Hardware:
+ * - Layer 0 AmbientAuroraView drifting behind full player & 3-tab sheet
+ * - Dual-deck hero artwork with ArtworkGlowView halo, crossfade/directional slide, and play/pause settle
  * - Segmented "Song | Visualizer" top pill with 6-style beat-reactive VisualizerView
- * - Precise, velocity-aware, axis-locked 1:1 finger-tracking gestures:
- *     * Swipe UP anywhere on full player -> expands 3-tab sheet (UP NEXT | LYRICS | RELATED)
- *     * Swipe DOWN on top mini-player, sheet header, or top of list -> collapses 3-tab sheet
- *     * Swipe DOWN on full player -> dismisses player smoothly
- *     * Swipe LEFT / RIGHT on artwork -> skip Next / Previous track
- *     * Swipe LEFT / RIGHT inside 3-tab sheet -> seamless ViewPager2 switching
- * - Persistent Top Mini-Player (cover, title, play/pause, live compact visualizer, interactive slider)
+ * - Axis-locked 1:1 finger-tracking gestures + bulletproof ViewPager2 tab indicator
+ * - Zero-relayout Karaoke Lyrics with shimmer loading, fade masks, scroll-pause, and ±0.5s sync offset
  */
 class NowPlayingController(
     private val ctx: Context,
@@ -84,19 +81,23 @@ class NowPlayingController(
     private var cAccent = Color.parseColor("#FF4F17")
     private var cText = Color.parseColor("#F5F6F8")
     private var cSub = Color.parseColor("#B4B8C2")
-    private var cAmbient = Color.parseColor("#282522")
-    private var cSheetBg = Color.parseColor("#1D1B19")
+    private var cSheetBg = Color.parseColor("#1A1917")
+    private var currentPalette: AlbumPalette = ImageLoader.defaultPalette(false)
 
-    // Root gesture-intercepting container
+    // Root gesture-intercepting container + Layer 0 Aurora
     lateinit var root: FrameLayout
         private set
+    private lateinit var auroraView: AmbientAuroraView
 
     // Full player views
     private lateinit var playerSurface: LinearLayout
     private lateinit var coverModeBtn: TextView
     private lateinit var vizModeBtn: TextView
     private lateinit var heroArtworkWrap: FrameLayout
-    private lateinit var heroCover: ImageView
+    private lateinit var artGlowView: ArtworkGlowView
+    private lateinit var artDeck: FrameLayout
+    private lateinit var heroCoverBack: ImageView
+    private lateinit var heroCoverFront: ImageView
     private lateinit var heroVizWrap: LinearLayout
     private lateinit var heroVisualizer: VisualizerView
     private val heroStyleBtns = mutableListOf<Pair<String, TextView>>()
@@ -119,10 +120,17 @@ class NowPlayingController(
     private lateinit var mainShufIcon: ImageView
     private lateinit var mainRepIcon: ImageView
 
+    // Cached Play/Pause drawables (zero per-frame allocations!)
+    private lateinit var mainPlayDrawable: Drawable
+    private lateinit var mainPauseDrawable: Drawable
+    private lateinit var topMiniPlayDrawable: Drawable
+    private lateinit var topMiniPauseDrawable: Drawable
+    private var lastPlayingIconState: Boolean? = null
+
     // Collapsed bottom 3-tab dock
     private lateinit var collapsedSheetDock: LinearLayout
 
-    // Expanded Sheet Overlay (Persistent Top Mini-Player + Visualizer + Slider + 3-Tab ViewPager2)
+    // Expanded Sheet Overlay
     private lateinit var expandedLayer: LinearLayout
     private lateinit var topMiniWrap: LinearLayout
     private lateinit var topMiniCover: ImageView
@@ -137,27 +145,47 @@ class NowPlayingController(
     private lateinit var sheetPanel: LinearLayout
     private lateinit var sheetHeader: LinearLayout
     private val sheetTabLabels = mutableListOf<TextView>()
+    private lateinit var indicatorTrack: FrameLayout
     private lateinit var sheetTabIndicator: View
     private lateinit var sheetPager: ViewPager2
+    private var suppressPagerCallbacks = false
 
-    // Sheet tab views
+    // Sheet tab views: Queue
     private var queueHeaderText: TextView? = null
     private var queueRecycler: RecyclerView? = null
     private var queueEmptyHint: TextView? = null
     private var queueAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var queueTouchHelper: ItemTouchHelper? = null
+    private var activeQueueEqBars: EqualizerBarsView? = null
     private var isQueueDragging = false
 
+    // Sheet tab views: Karaoke Lyrics
     private var lyricsScroll: ScrollView? = null
     private var lyricsListCol: LinearLayout? = null
     private var lyricsSourcePill: TextView? = null
+    private var lyricsTopFade: View? = null
+    private var lyricsBottomFade: View? = null
+    private var lyricsOffsetPill: LinearLayout? = null
+    private var lyricsOffsetLabel: TextView? = null
     private var activeLyricIdx = -1
+    private var lyricOffsetMs = 0L
+    private var lastManualLyricsScrollAt = 0L
+    private var lastRenderedLyricsKey: String? = null
+    private var lastKnownPosMs = 0L
+    private var lastKnownTrackMatches = false
 
+    // Sheet tab views: Related
     private var relatedHeaderText: TextView? = null
     private var relatedRecycler: RecyclerView? = null
     private var relatedEmptyHint: TextView? = null
     private var relatedItems = mutableListOf<Track>()
     private var relatedAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
+
+    // Artwork transition & play/pause settle state
+    private var lastLoadedTrackId: String? = null
+    private var pendingSwipeDirection = 0 // -1 = next, +1 = prev, 0 = crossfade
+    private var artBaseScale = 1.0f
+    private var artSidePx = 0
 
     // State
     var isOpen = false
@@ -168,13 +196,14 @@ class NowPlayingController(
     private var currentSheetTab = 0 // 0=Up Next, 1=Lyrics, 2=Related
     private var isSeekingMain = false
     private var isSeekingMini = false
+    private var isCurrentlyPlaying = false
+    private var lastCurSec = -1
+    private var lastMaxSec = -1
 
     private enum class GestureMode { NONE, SHEET_OPEN_DRAG, SHEET_CLOSE_DRAG, PLAYER_DISMISS_DRAG, ART_SWIPE }
 
     /**
      * Precision directional touch interceptor with strict axis locking and 1:1 finger tracking.
-     * Prevents janky conflicts between horizontal ViewPager2 swipes, SeekBar scrubs,
-     * Queue drag-and-drop, and vertical sheet/player swipes.
      */
     private inner class PlayerGestureContainer(context: Context) : FrameLayout(context) {
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -213,22 +242,26 @@ class NowPlayingController(
                     velocityTracker?.recycle()
                     velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
 
-                    // Never hijack SeekBars, horizontal pill scrollers, or active Queue drag
                     startedInExcludedView = isQueueDragging ||
                         isPointInside(mainSeek, ev.rawX, ev.rawY) ||
                         isPointInside(topMiniSeek, ev.rawX, ev.rawY) ||
                         (!isSheetExpanded && isPointInside(pillsScroll, ev.rawX, ev.rawY)) ||
                         (!isSheetExpanded && showVisualizerInHero && isPointInside(styleScroll, ev.rawX, ev.rawY))
 
-                    startedOnArtwork = !isSheetExpanded && !showVisualizerInHero && isPointInside(heroCover, ev.rawX, ev.rawY)
+                    startedOnArtwork = !isSheetExpanded && !showVisualizerInHero && isPointInside(artDeck, ev.rawX, ev.rawY)
                     startedOnSheetHeaderOrMini = isSheetExpanded && (
                         isPointInside(topMiniWrap, ev.rawX, ev.rawY) ||
                             isPointInside(sheetHeader, ev.rawX, ev.rawY)
                         )
                     startedInBottomDock = !isSheetExpanded && isPointInside(collapsedSheetDock, ev.rawX, ev.rawY)
                     if (startedInBottomDock) {
-                        val third = (width.coerceAtLeast(1)) / 3f
-                        dockTabAtDown = (ev.x / third).toInt().coerceIn(0, 2)
+                        val loc = IntArray(2)
+                        collapsedSheetDock.getLocationOnScreen(loc)
+                        val innerLeft = loc[0] + collapsedSheetDock.paddingLeft
+                        val innerW = (collapsedSheetDock.width - collapsedSheetDock.paddingLeft - collapsedSheetDock.paddingRight)
+                            .coerceAtLeast(1)
+                        val relX = (ev.rawX - innerLeft).coerceIn(0f, innerW.toFloat() - 1f)
+                        dockTabAtDown = ((relX / innerW) * 3f).toInt().coerceIn(0, 2)
                     }
                     return false
                 }
@@ -242,10 +275,8 @@ class NowPlayingController(
                     val absDy = abs(dy)
 
                     if (mode == GestureMode.NONE) {
-                        // Strict vertical lock (must clearly be more vertical than horizontal!)
                         if (absDy > touchSlop && absDy > absDx * 1.38f) {
                             if (isSheetExpanded) {
-                                // Swipe DOWN to collapse sheet (from mini-player, sheet header, OR top of list!)
                                 if (dy > 0f && (startedOnSheetHeaderOrMini || !canActiveTabScrollUp())) {
                                     mode = GestureMode.SHEET_CLOSE_DRAG
                                     prepareSheetCloseDrag()
@@ -253,18 +284,15 @@ class NowPlayingController(
                                 }
                             } else {
                                 if (dy < 0f) {
-                                    // Swipe UP to expand 3-tab sheet
                                     mode = GestureMode.SHEET_OPEN_DRAG
                                     prepareSheetOpenDrag(if (startedInBottomDock) dockTabAtDown else currentSheetTab)
                                     return true
                                 } else if (dy > 0f) {
-                                    // Swipe DOWN on full player to dismiss
                                     mode = GestureMode.PLAYER_DISMISS_DRAG
                                     return true
                                 }
                             }
                         } else if (startedOnArtwork && absDx > touchSlop && absDx > absDy * 1.38f) {
-                            // Swipe LEFT/RIGHT on album art to skip Next/Prev
                             mode = GestureMode.ART_SWIPE
                             return true
                         }
@@ -306,8 +334,8 @@ class NowPlayingController(
                             root.alpha = (1f - (clamped / (h * 0.85f))).coerceIn(0.35f, 1f)
                         }
                         GestureMode.ART_SWIPE -> {
-                            heroCover.translationX = dx * 0.65f
-                            heroCover.alpha = (1f - (abs(dx) / (width * 0.8f))).coerceIn(0.45f, 1f)
+                            artDeck.translationX = dx * 0.65f
+                            artDeck.alpha = (1f - (abs(dx) / (width * 0.8f))).coerceIn(0.45f, 1f)
                         }
                         GestureMode.NONE -> {}
                     }
@@ -345,21 +373,21 @@ class NowPlayingController(
                         GestureMode.ART_SWIPE -> {
                             val threshold = dp(68).toFloat()
                             if (dx < -threshold || vx < -700f) {
-                                heroCover.animate().translationX(-width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                artDeck.animate().translationX(-width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                    pendingSwipeDirection = -1
+                                    artDeck.translationX = 0f
+                                    artDeck.alpha = 1f
                                     callbacks.onPlayNext()
-                                    heroCover.translationX = width * 0.25f
-                                    heroCover.animate().translationX(0f).alpha(1f).setDuration(200L)
-                                        .setInterpolator(DecelerateInterpolator(2f)).start()
                                 }.start()
                             } else if (dx > threshold || vx > 700f) {
-                                heroCover.animate().translationX(width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                artDeck.animate().translationX(width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                    pendingSwipeDirection = 1
+                                    artDeck.translationX = 0f
+                                    artDeck.alpha = 1f
                                     callbacks.onPlayPrev()
-                                    heroCover.translationX = -width * 0.25f
-                                    heroCover.animate().translationX(0f).alpha(1f).setDuration(200L)
-                                        .setInterpolator(DecelerateInterpolator(2f)).start()
                                 }.start()
                             } else {
-                                heroCover.animate().translationX(0f).alpha(1f).setDuration(180L)
+                                artDeck.animate().translationX(0f).alpha(1f).setDuration(180L)
                                     .setInterpolator(DecelerateInterpolator(2f)).start()
                             }
                         }
@@ -377,19 +405,37 @@ class NowPlayingController(
         cAccent = Color.parseColor(if (isLight) "#E04312" else "#FF4F17")
         cText = if (isLight) Color.parseColor("#161719") else Color.parseColor("#F5F6F8")
         cSub = if (isLight) Color.parseColor("#545760") else Color.parseColor("#B4B8C2")
-        cAmbient = if (isLight) Color.parseColor("#ECE8DF") else Color.parseColor("#282522")
         cSheetBg = if (isLight) Color.parseColor("#F7F5EF") else Color.parseColor("#1A1917")
+        currentPalette = ImageLoader.defaultPalette(isLight)
+
+        val playIconColorMain = if (isLight) Color.WHITE else Color.parseColor("#121315")
+        mainPlayDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PLAY, playIconColorMain, dp(30))
+        mainPauseDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PAUSE, playIconColorMain, dp(30))
+        topMiniPlayDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PLAY, cText, dp(24))
+        topMiniPauseDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PAUSE, cText, dp(24))
+        lastPlayingIconState = null
 
         root = PlayerGestureContainer(ctx).apply {
             visibility = View.GONE
             isClickable = true
             isFocusable = true
+            setBackgroundColor(if (isLight) Color.parseColor("#F4F2EC") else Color.parseColor("#0A0B0E"))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        applyAmbientBackground(cAmbient, animate = false)
+
+        // ── LAYER 0: DRIFTING AMBIENT AURORA ──────────────────────────────
+        auroraView = AmbientAuroraView(ctx).apply {
+            isLight = this@NowPlayingController.isLight
+            setPalette(currentPalette, animate = false)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        root.addView(auroraView)
 
         // ── 1. FULL PLAYER LAYER ──────────────────────────────────────────
         playerSurface = LinearLayout(ctx).apply {
@@ -408,6 +454,7 @@ class NowPlayingController(
         }
         val downBtn = MobileUiKit.iconView(ctx, MobileUiKit.Icon.CHEVRON_DOWN, 24, cText, 8).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { dismiss() }
         }
         topBar.addView(downBtn)
@@ -415,7 +462,14 @@ class NowPlayingController(
         val segWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = MobileUiKit.pillDrawable(ctx, pillBgColor(), Color.TRANSPARENT, 999)
+            background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                pillBgColor(),
+                radiusDp = 999,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = if (isLight) 34 else 22,
+                withRipple = false
+            )
             setPadding(dp(3), dp(3), dp(3), dp(3))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
@@ -444,6 +498,7 @@ class NowPlayingController(
 
         val moreBtn = MobileUiKit.iconView(ctx, MobileUiKit.Icon.MORE_VERT, 22, cText, 8).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener {
                 callbacks.getCurrentTrack()?.let { callbacks.onOpenTrackMenu(it, null) }
             }
@@ -451,17 +506,21 @@ class NowPlayingController(
         topBar.addView(moreBtn)
         playerSurface.addView(topBar)
 
-        // Hero Center (Artwork OR Full 6-Style Visualizer)
+        // Hero Center (Dual-deck Artwork + Glow Halo OR Full 6-Style Visualizer)
         val heroSlot = FrameLayout(ctx).apply {
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                leftMargin = dp(24)
-                rightMargin = dp(24)
-                topMargin = dp(8)
-                bottomMargin = dp(8)
+                leftMargin = dp(20)
+                rightMargin = dp(20)
+                topMargin = dp(4)
+                bottomMargin = dp(4)
             }
         }
 
         heroArtworkWrap = FrameLayout(ctx).apply {
+            clipChildren = false
+            clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -469,27 +528,50 @@ class NowPlayingController(
             )
         }
         val screenW = ctx.resources.displayMetrics.widthPixels
-        val artSide = min(screenW - dp(56), dp(330))
-        heroCover = ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(MobileUiKit.withAlpha(cText, 18))
-            elevation = dp(10).toFloat()
-            layoutParams = FrameLayout.LayoutParams(artSide, artSide, Gravity.CENTER)
-            MobileUiKit.applyRoundedOutline(this, 16)
+        artSidePx = min(screenW - dp(56), dp(328))
+
+        artGlowView = ArtworkGlowView(ctx).apply {
+            setGlowColor(currentPalette.glow, animate = false)
+            layoutParams = FrameLayout.LayoutParams(artSidePx + dp(72), artSidePx + dp(72), Gravity.CENTER)
+        }
+        heroArtworkWrap.addView(artGlowView)
+
+        artDeck = FrameLayout(ctx).apply {
+            setBackgroundColor(MobileUiKit.withAlpha(cText, 16))
+            elevation = dp(12).toFloat()
+            layoutParams = FrameLayout.LayoutParams(artSidePx, artSidePx, Gravity.CENTER)
+            MobileUiKit.applyRoundedOutline(this, 18)
             setOnClickListener { setHeroMode(true) }
         }
-        heroArtworkWrap.addView(heroCover)
+        heroCoverBack = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        heroCoverFront = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        artDeck.addView(heroCoverBack)
+        artDeck.addView(heroCoverFront)
+        heroArtworkWrap.addView(artDeck)
         heroSlot.addView(heroArtworkWrap)
 
-        // Full 6-Style Visualizer Card
+        // Full 6-Style Visualizer Card (Glass Surface)
         heroVizWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = MobileUiKit.cardDrawable(ctx, MobileUiKit.withAlpha(Color.BLACK, if (isLight) 16 else 95), MobileUiKit.withAlpha(cText, 24), 16)
+            background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(if (isLight) Color.WHITE else Color.BLACK, if (isLight) 165 else 118),
+                radiusDp = 18,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = if (isLight) 42 else 22,
+                withRipple = false
+            )
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(300),
+                dp(304),
                 Gravity.CENTER
             )
         }
@@ -498,7 +580,7 @@ class NowPlayingController(
             gravity = Gravity.CENTER_VERTICAL
         }
         vizTopRow.addView(TextView(ctx).apply {
-            text = "LIVE SIGNAL ANALYZER"
+            text = "LIVE FFT SIGNAL ANALYZER"
             setTextColor(cSub)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -539,6 +621,7 @@ class NowPlayingController(
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(6)
                 }
+                MobileUiKit.attachSpringPress(this, 0.93f)
                 setOnClickListener { selectVizStyle(k) }
             }
             heroStyleBtns.add(k to b)
@@ -556,9 +639,32 @@ class NowPlayingController(
         }
         heroVizWrap.addView(heroVisualizer)
         heroSlot.addView(heroVizWrap)
+        heroSlot.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            val w = r - l
+            val h = b - t
+            if (w <= 0 || h <= 0) return@addOnLayoutChangeListener
+            if (w == (oldR - oldL) && h == (oldB - oldT)) return@addOnLayoutChangeListener
+            val clampedSide = min(min(w - dp(8), h - dp(8)), dp(328)).coerceAtLeast(dp(140))
+            val vizH = min(h, dp(304)).coerceAtLeast(dp(150))
+            heroSlot.post {
+                if (artSidePx != clampedSide || artDeck.layoutParams.width != clampedSide) {
+                    artSidePx = clampedSide
+                    artDeck.layoutParams = FrameLayout.LayoutParams(clampedSide, clampedSide, Gravity.CENTER)
+                    val glowSz = clampedSide + dp(72)
+                    artGlowView.layoutParams = FrameLayout.LayoutParams(glowSz, glowSz, Gravity.CENTER)
+                }
+                if (heroVizWrap.layoutParams.height != vizH) {
+                    heroVizWrap.layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        vizH,
+                        Gravity.CENTER
+                    )
+                }
+            }
+        }
         playerSurface.addView(heroSlot)
 
-        // Track Title + Artist
+        // Track Title (Marquee) + Artist
         val metaCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(4), dp(24), dp(8))
@@ -568,8 +674,7 @@ class NowPlayingController(
             setTextColor(cText)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            MobileUiKit.enableMarquee(this)
         }
         mainArtist = TextView(ctx).apply {
             text = "Pick a song to play"
@@ -583,7 +688,7 @@ class NowPlayingController(
         metaCol.addView(mainArtist)
         playerSurface.addView(metaCol)
 
-        // Action Pills Row
+        // Action Pills Row (Glassmorphic)
         pillsScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
@@ -623,7 +728,7 @@ class NowPlayingController(
         pillsScroll.addView(pillsRow)
         playerSurface.addView(pillsScroll)
 
-        // Scrubber / Slider Bar
+        // Scrubber / Slider Bar (with Tabular Numerals)
         val scrubWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(2), dp(18), dp(4))
@@ -638,6 +743,7 @@ class NowPlayingController(
                 override fun onStartTrackingTouch(sb: SeekBar?) { isSeekingMain = true }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isSeekingMain = false
+                    lastCurSec = -1
                     callbacks.onSeekTo((sb?.progress ?: 0) * 1000L)
                 }
             })
@@ -651,6 +757,7 @@ class NowPlayingController(
             setTextColor(cSub)
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
+            MobileUiKit.enableTabularNumerals(this)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         mainTotTime = TextView(ctx).apply {
@@ -658,6 +765,7 @@ class NowPlayingController(
             setTextColor(cSub)
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
+            MobileUiKit.enableTabularNumerals(this)
         }
         timeRow.addView(mainCurTime)
         timeRow.addView(mainTotTime)
@@ -673,42 +781,46 @@ class NowPlayingController(
         }
         mainShufIcon = MobileUiKit.iconView(ctx, MobileUiKit.Icon.SHUFFLE, 23, cSub, 10).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { callbacks.onToggleShuffle() }
         }
         val prevIcon = MobileUiKit.iconView(ctx, MobileUiKit.Icon.PREV, 28, cText, 10).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
-            MobileUiKit.attachPressScale(this, 0.90f)
-            setOnClickListener { callbacks.onPlayPrev() }
+            MobileUiKit.attachSpringPress(this, 0.88f)
+            setOnClickListener {
+                pendingSwipeDirection = 1
+                callbacks.onPlayPrev()
+            }
         }
         mainPlayCircle = FrameLayout(ctx).apply {
             val circleColor = if (isLight) Color.parseColor("#161719") else Color.WHITE
             background = MobileUiKit.pillDrawable(ctx, circleColor, Color.TRANSPARENT, 999)
-            elevation = dp(6).toFloat()
+            elevation = dp(8).toFloat()
             layoutParams = LinearLayout.LayoutParams(dp(66), dp(66)).apply {
                 marginStart = dp(18)
                 marginEnd = dp(18)
             }
-            MobileUiKit.attachPressScale(this, 0.92f)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { callbacks.onTogglePlayPause() }
         }
-        mainPlayIcon = MobileUiKit.iconView(
-            ctx,
-            MobileUiKit.Icon.PLAY,
-            30,
-            if (isLight) Color.WHITE else Color.parseColor("#121315"),
-            0
-        ).apply {
+        mainPlayIcon = ImageView(ctx).apply {
+            setImageDrawable(mainPlayDrawable)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
             layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
         }
         mainPlayCircle.addView(mainPlayIcon)
 
         val nextIcon = MobileUiKit.iconView(ctx, MobileUiKit.Icon.NEXT, 28, cText, 10).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
-            MobileUiKit.attachPressScale(this, 0.90f)
-            setOnClickListener { callbacks.onPlayNext() }
+            MobileUiKit.attachSpringPress(this, 0.88f)
+            setOnClickListener {
+                pendingSwipeDirection = -1
+                callbacks.onPlayNext()
+            }
         }
         mainRepIcon = MobileUiKit.iconView(ctx, MobileUiKit.Icon.REPEAT, 23, cSub, 10).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { callbacks.onCycleRepeat() }
         }
         ctrlRow.addView(mainShufIcon)
@@ -720,11 +832,10 @@ class NowPlayingController(
         ctrlRow.addView(mainRepIcon)
         playerSurface.addView(ctrlRow)
 
-        // Collapsed Bottom 3-Tab Dock (tap OR swipe up smoothly via PlayerGestureContainer!)
+        // Collapsed Bottom 3-Tab Dock (Glassmorphic)
         collapsedSheetDock = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            background = MobileUiKit.topRoundedDrawable(ctx, MobileUiKit.withAlpha(cSheetBg, 215), 20)
             setPadding(dp(12), dp(8), dp(12), dp(16))
         }
         val handlePill = View(ctx).apply {
@@ -766,6 +877,7 @@ class NowPlayingController(
         buildExpandedSheetLayer()
         root.addView(expandedLayer)
 
+        applyPalette(currentPalette, animate = false)
         setHeroMode(false)
         refreshStyleButtons()
         return root
@@ -782,7 +894,7 @@ class NowPlayingController(
             )
         }
 
-        // Persistent Top Mini-Player (Cover + Title/Artist + Play/Pause + Live Visualizer + Interactive Slider)
+        // Persistent Top Mini-Player
         topMiniWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
@@ -813,8 +925,7 @@ class NowPlayingController(
             setTextColor(cText)
             textSize = 14.5f
             setTypeface(null, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            MobileUiKit.enableMarquee(this)
         }
         topMiniArtist = TextView(ctx).apply {
             text = "Swipe down or tap to return"
@@ -826,13 +937,23 @@ class NowPlayingController(
         miniMeta.addView(topMiniTitle)
         miniMeta.addView(topMiniArtist)
 
-        topMiniPlayIcon = MobileUiKit.iconView(ctx, MobileUiKit.Icon.PLAY, 24, cText, 8).apply {
+        topMiniPlayIcon = ImageView(ctx).apply {
+            setImageDrawable(topMiniPlayDrawable)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val pad = dp(8)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.88f)
             setOnClickListener { callbacks.onTogglePlayPause() }
         }
         val miniNext = MobileUiKit.iconView(ctx, MobileUiKit.Icon.NEXT, 22, cText, 8).apply {
             background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
-            setOnClickListener { callbacks.onPlayNext() }
+            MobileUiKit.attachSpringPress(this, 0.88f)
+            setOnClickListener {
+                pendingSwipeDirection = -1
+                callbacks.onPlayNext()
+            }
         }
         topRow.addView(topMiniCover)
         topRow.addView(miniMeta)
@@ -862,6 +983,7 @@ class NowPlayingController(
             setTextColor(cSub)
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
+            MobileUiKit.enableTabularNumerals(this)
         }
         topMiniSeek = SeekBar(ctx).apply {
             max = 100
@@ -874,6 +996,7 @@ class NowPlayingController(
                 override fun onStartTrackingTouch(sb: SeekBar?) { isSeekingMini = true }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isSeekingMini = false
+                    lastCurSec = -1
                     callbacks.onSeekTo((sb?.progress ?: 0) * 1000L)
                 }
             })
@@ -883,6 +1006,7 @@ class NowPlayingController(
             setTextColor(cSub)
             textSize = 10.5f
             typeface = Typeface.MONOSPACE
+            MobileUiKit.enableTabularNumerals(this)
         }
         miniScrubRow.addView(topMiniCurTime)
         miniScrubRow.addView(topMiniSeek)
@@ -891,10 +1015,9 @@ class NowPlayingController(
 
         expandedLayer.addView(topMiniWrap)
 
-        // Rounded Sheet Panel holding the 3-Tab Strip + ViewPager2
+        // Rounded Glass Sheet Panel holding the 3-Tab Strip + ViewPager2
         sheetPanel = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = MobileUiKit.topRoundedDrawable(ctx, cSheetBg, 24)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
@@ -929,16 +1052,25 @@ class NowPlayingController(
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(12), dp(8), dp(12))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { sheetPager.setCurrentItem(idx, true) }
+                setOnClickListener {
+                    currentSheetTab = idx
+                    syncSheetTabColors()
+                    sheetPager.setCurrentItem(idx, true)
+                }
             }
             sheetTabLabels.add(tv)
             tabStrip.addView(tv)
         }
         sheetHeader.addView(tabStrip)
 
-        val indicatorTrack = FrameLayout(ctx).apply {
+        indicatorTrack = FrameLayout(ctx).apply {
             setBackgroundColor(MobileUiKit.withAlpha(cText, 24))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
+            addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if ((right - left) != (oldRight - oldLeft)) {
+                    post { syncSheetTabIndicator(currentSheetTab, 0f) }
+                }
+            }
         }
         val tabW = ctx.resources.displayMetrics.widthPixels / 3
         sheetTabIndicator = View(ctx).apply {
@@ -971,37 +1103,81 @@ class NowPlayingController(
             }
             registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-                    val w = indicatorTrack.width.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
-                    val singleW = w / 3f
-                    if (sheetTabIndicator.layoutParams.width != singleW.toInt()) {
-                        sheetTabIndicator.layoutParams = FrameLayout.LayoutParams(singleW.toInt(), dp(2))
+                    if (!suppressPagerCallbacks) {
+                        syncSheetTabIndicator(position, positionOffset)
                     }
-                    sheetTabIndicator.translationX = (position + positionOffset) * singleW
                 }
                 override fun onPageSelected(position: Int) {
+                    if (suppressPagerCallbacks) return
                     currentSheetTab = position
                     syncSheetTabColors()
-                    if (position == 0) refreshQueueList()
-                    else if (position == 1) refreshLyricsView()
-                    else if (position == 2) refreshRelatedView()
+                    when (position) {
+                        0 -> refreshQueueList()
+                        1 -> {
+                            refreshLyricsView()
+                            if (lastKnownTrackMatches) {
+                                lyricsScroll?.post { syncActiveLyric(lastKnownPosMs, forceScroll = true) }
+                            }
+                        }
+                        else -> refreshRelatedView()
+                    }
+                }
+                override fun onPageScrollStateChanged(state: Int) {
+                    if (state == ViewPager2.SCROLL_STATE_IDLE) {
+                        currentSheetTab = sheetPager.currentItem.coerceIn(0, 2)
+                        syncSheetTabColors()
+                        syncSheetTabIndicator(currentSheetTab, 0f)
+                    }
                 }
             })
         }
         sheetPanel.addView(sheetPager)
         expandedLayer.addView(sheetPanel)
         syncSheetTabColors()
+        syncSheetTabIndicator(currentSheetTab, 0f)
+    }
+
+    private fun syncSheetTabIndicator(position: Int, offset: Float) {
+        if (!::indicatorTrack.isInitialized || !::sheetTabIndicator.isInitialized) return
+        val w = indicatorTrack.width.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
+        val singleW = w / 3f
+        val targetW = singleW.toInt().coerceAtLeast(1)
+        if (sheetTabIndicator.layoutParams.width != targetW) {
+            sheetTabIndicator.layoutParams = FrameLayout.LayoutParams(targetW, dp(2))
+        }
+        sheetTabIndicator.translationX = (position.coerceIn(0, 2) + offset.coerceIn(0f, 1f)) * singleW
     }
 
     // ── Live 1:1 Sheet Transition Helpers ─────────────────────────────────
     private fun prepareSheetOpenDrag(tabIndex: Int) {
-        currentSheetTab = tabIndex.coerceIn(0, 2)
-        sheetPager.setCurrentItem(currentSheetTab, false)
+        val target = tabIndex.coerceIn(0, 2)
+        currentSheetTab = target
+
+        // Make expandedLayer VISIBLE *before* switching ViewPager2 item so layout/indicator never desyncs!
+        expandedLayer.visibility = View.VISIBLE
+        suppressPagerCallbacks = true
+        sheetPager.setCurrentItem(target, false)
+        suppressPagerCallbacks = false
+
         syncSheetTabColors()
+        syncSheetTabIndicator(target, 0f)
         refreshQueueList()
         refreshLyricsView()
         refreshRelatedView()
-        expandedLayer.visibility = View.VISIBLE
         applySheetTransitionFraction(0f)
+
+        sheetPager.post {
+            if (sheetPager.currentItem != currentSheetTab) {
+                suppressPagerCallbacks = true
+                sheetPager.setCurrentItem(currentSheetTab, false)
+                suppressPagerCallbacks = false
+            }
+            syncSheetTabColors()
+            syncSheetTabIndicator(currentSheetTab, 0f)
+            if (currentSheetTab == 1 && lastKnownTrackMatches) {
+                syncActiveLyric(lastKnownPosMs, forceScroll = true)
+            }
+        }
     }
 
     private fun prepareSheetCloseDrag() {
@@ -1014,23 +1190,37 @@ class NowPlayingController(
         val h = root.height.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
         expandedLayer.alpha = frac
         sheetPanel.translationY = (1f - frac) * h * 0.45f
-        topMiniWrap.translationY = -(1f - frac) * dp(24)
+        topMiniWrap.translationY = -(1f - frac) * dp(22)
         playerSurface.alpha = 1f - frac
-        val sc = 1f - frac * 0.04f
+        val sc = 1f - frac * 0.055f
         playerSurface.scaleX = sc
         playerSurface.scaleY = sc
+        // Shared-feel upward shrink of hero artwork toward top mini cover
+        if (::artDeck.isInitialized) {
+            artDeck.translationY = -frac * dp(44)
+        }
     }
 
     private fun finishExpandSheet() {
         isSheetExpanded = true
         expandedLayer.visibility = View.VISIBLE
-        playerSurface.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(200L)
+        playerSurface.animate().alpha(0f).scaleX(0.945f).scaleY(0.945f).setDuration(200L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        artDeck.animate().translationY(-dp(44).toFloat()).setDuration(200L)
             .setInterpolator(DecelerateInterpolator(2f)).start()
         expandedLayer.animate().alpha(1f).setDuration(200L).start()
         topMiniWrap.animate().translationY(0f).setDuration(220L)
             .setInterpolator(DecelerateInterpolator(2f)).start()
         sheetPanel.animate().translationY(0f).setDuration(240L)
             .setInterpolator(DecelerateInterpolator(2.2f)).start()
+
+        sheetPager.post {
+            syncSheetTabColors()
+            syncSheetTabIndicator(currentSheetTab, 0f)
+            if (currentSheetTab == 1 && lastKnownTrackMatches) {
+                syncActiveLyric(lastKnownPosMs, forceScroll = true)
+            }
+        }
     }
 
     private fun finishCollapseSheet() {
@@ -1039,7 +1229,9 @@ class NowPlayingController(
         playerSurface.visibility = View.VISIBLE
         playerSurface.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
             .setInterpolator(DecelerateInterpolator(2f)).start()
-        topMiniWrap.animate().translationY(-dp(24).toFloat()).setDuration(200L).start()
+        artDeck.animate().translationY(0f).setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        topMiniWrap.animate().translationY(-dp(22).toFloat()).setDuration(200L).start()
         sheetPanel.animate().translationY(h * 0.42f).setDuration(220L)
             .setInterpolator(DecelerateInterpolator(2f)).start()
         expandedLayer.animate().alpha(0f).setDuration(200L).withEndAction {
@@ -1070,19 +1262,21 @@ class NowPlayingController(
             setTextColor(cText)
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
-            background = MobileUiKit.pillDrawable(ctx, pillBgColor(), Color.TRANSPARENT, 999)
+            background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
             setPadding(dp(12), dp(6), dp(12), dp(6))
+            MobileUiKit.attachSpringPress(this, 0.93f)
             setOnClickListener { callbacks.onToggleShuffle() }
         }
         val clearChip = TextView(ctx).apply {
             text = "Clear"
             setTextColor(cSub)
             textSize = 11.5f
-            background = MobileUiKit.pillDrawable(ctx, pillBgColor(), Color.TRANSPARENT, 999)
+            background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(6)
             }
+            MobileUiKit.attachSpringPress(this, 0.93f)
             setOnClickListener { callbacks.onClearQueue(); refreshQueueList() }
         }
         hdr.addView(queueHeaderText)
@@ -1126,7 +1320,7 @@ class NowPlayingController(
                 val row = holder.itemView as LinearLayout
                 row.removeAllViews()
                 row.background = if (isCur) {
-                    MobileUiKit.cardDrawable(ctx, MobileUiKit.withAlpha(cText, 24), Color.TRANSPARENT, 0)
+                    MobileUiKit.cardDrawable(ctx, MobileUiKit.withAlpha(cAccent, 26), Color.TRANSPARENT, 0)
                 } else {
                     MobileUiKit.cardDrawable(ctx, Color.TRANSPARENT, Color.TRANSPARENT, 0)
                 }
@@ -1142,14 +1336,33 @@ class NowPlayingController(
                 }
                 row.addView(grip)
 
-                val thumb = ImageView(ctx).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(MobileUiKit.withAlpha(cText, 18))
+                val thumbFrame = FrameLayout(ctx).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(2) }
                     MobileUiKit.applyRoundedOutline(this, 7)
                 }
+                val thumb = ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(MobileUiKit.withAlpha(cText, 18))
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
                 ImageLoader.load(scope, tr.thumbnail, thumb)
-                row.addView(thumb)
+                thumbFrame.addView(thumb)
+
+                if (isCur) {
+                    val scrim = View(ctx).apply {
+                        setBackgroundColor(Color.argb(128, 0, 0, 0))
+                        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    }
+                    val eqBars = EqualizerBarsView(ctx).apply {
+                        barColor = cAccent
+                        isPlaying = isCurrentlyPlaying
+                        layoutParams = FrameLayout.LayoutParams(dp(18), dp(15), Gravity.CENTER)
+                    }
+                    activeQueueEqBars = eqBars
+                    thumbFrame.addView(scrim)
+                    thumbFrame.addView(eqBars)
+                }
+                row.addView(thumbFrame)
 
                 val meta = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
@@ -1231,31 +1444,133 @@ class NowPlayingController(
         return wrap
     }
 
-    // ── Sheet Page 1: LYRICS ──────────────────────────────────────────────
+    // ── Sheet Page 1: KARAOKE LYRICS ──────────────────────────────────────
     private fun buildLyricsPage(): View {
         val frame = FrameLayout(ctx)
         val scroll = ScrollView(ctx).apply {
             clipToPadding = false
+            isVerticalScrollBarEnabled = false
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                    lastManualLyricsScrollAt = System.currentTimeMillis()
+                }
+                false
+            }
         }
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(24), dp(24), dp(96))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(24), dp(42), dp(24), dp(128))
         }
         scroll.addView(col)
         lyricsScroll = scroll
         lyricsListCol = col
         frame.addView(scroll)
 
-        val floatBar = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(10), dp(16), dp(18))
+        // Top & bottom 48dp smooth fade overlays
+        val topFade = View(ctx).apply {
+            isClickable = false
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48),
+                Gravity.TOP
+            )
+        }
+        val bottomFade = View(ctx).apply {
+            isClickable = false
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(72),
+                Gravity.BOTTOM
+            )
+        }
+        lyricsTopFade = topFade
+        lyricsBottomFade = bottomFade
+        updateLyricsFadeMasks()
+        frame.addView(topFade)
+        frame.addView(bottomFade)
+
+        // Bottom Floating Bar: [Search] + [Source] + [ -0.5s | SYNC | +0.5s ]
+        val floatWrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(14), dp(6), dp(14), dp(16))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             )
+        }
+
+        // Compact [ −0.5s | SYNC | +0.5s ] offset pill (visible for synced lyrics)
+        val offsetPill = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(cSheetBg, 232),
+                radiusDp = 999,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = 20,
+                withRipple = false
+            )
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        val minusBtn = TextView(ctx).apply {
+            text = "−0.5s"
+            setTextColor(cText)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.92f)
+            setOnClickListener { adjustLyricOffset(-500L) }
+        }
+        val syncLbl = TextView(ctx).apply {
+            text = "SYNC"
+            setTextColor(cSub)
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            MobileUiKit.enableTabularNumerals(this)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            setOnClickListener {
+                lyricOffsetMs = 0L
+                updateOffsetPillText()
+                if (lastKnownTrackMatches) syncActiveLyric(lastKnownPosMs, forceScroll = true)
+            }
+        }
+        val plusBtn = TextView(ctx).apply {
+            text = "+0.5s"
+            setTextColor(cText)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = MobileUiKit.pillDrawable(ctx, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.92f)
+            setOnClickListener { adjustLyricOffset(500L) }
+        }
+        offsetPill.addView(minusBtn)
+        offsetPill.addView(syncLbl)
+        offsetPill.addView(plusBtn)
+        lyricsOffsetPill = offsetPill
+        lyricsOffsetLabel = syncLbl
+        floatWrap.addView(offsetPill)
+
+        val floatBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
         }
         val searchPill = makeActionPill(MobileUiKit.Icon.LYRICS_SEARCH, "Search Lyrics", elevated = true) {
             callbacks.onOpenManualLyrics()
@@ -1263,17 +1578,58 @@ class NowPlayingController(
         lyricsSourcePill = TextView(ctx).apply {
             text = "LYRICS"
             setTextColor(cSub)
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.MONOSPACE
-            background = MobileUiKit.pillDrawable(ctx, MobileUiKit.withAlpha(cSheetBg, 235), MobileUiKit.withAlpha(cText, 36), 999)
+            background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(cSheetBg, 232),
+                radiusDp = 999,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = 18,
+                withRipple = false
+            )
             setPadding(dp(14), dp(9), dp(14), dp(9))
         }
         floatBar.addView(searchPill)
         floatBar.addView(lyricsSourcePill)
-        frame.addView(floatBar)
+        floatWrap.addView(floatBar)
+        frame.addView(floatWrap)
 
-        refreshLyricsView()
+        refreshLyricsView(force = true)
         return frame
+    }
+
+    private fun adjustLyricOffset(deltaMs: Long) {
+        lyricOffsetMs = (lyricOffsetMs + deltaMs).coerceIn(-15_000L, 15_000L)
+        updateOffsetPillText()
+        lastManualLyricsScrollAt = 0L
+        if (lastKnownTrackMatches) {
+            syncActiveLyric(lastKnownPosMs, forceScroll = true)
+        }
+    }
+
+    private fun updateOffsetPillText() {
+        val lbl = lyricsOffsetLabel ?: return
+        if (lyricOffsetMs == 0L) {
+            lbl.text = "SYNC"
+            lbl.setTextColor(cSub)
+        } else {
+            val sec = lyricOffsetMs / 1000.0
+            val sign = if (lyricOffsetMs > 0L) "+" else ""
+            lbl.text = "${sign}${String.format("%.1fs", sec)}"
+            lbl.setTextColor(cAccent)
+        }
+    }
+
+    private fun updateLyricsFadeMasks() {
+        lyricsTopFade?.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(cSheetBg, MobileUiKit.withAlpha(cSheetBg, 180), Color.TRANSPARENT)
+        )
+        lyricsBottomFade?.background = GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(cSheetBg, MobileUiKit.withAlpha(cSheetBg, 210), Color.TRANSPARENT)
+        )
     }
 
     // ── Sheet Page 2: RELATED / Similar Songs ─────────────────────────────
@@ -1296,8 +1652,9 @@ class NowPlayingController(
             setTextColor(cText)
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
-            background = MobileUiKit.pillDrawable(ctx, pillBgColor(), MobileUiKit.withAlpha(cText, 36), 999)
+            background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 20)
             setPadding(dp(14), dp(6), dp(14), dp(6))
+            MobileUiKit.attachSpringPress(this, 0.93f)
             setOnClickListener { callbacks.onPlaySimilarRadio() }
         }
         hdr.addView(relatedHeaderText)
@@ -1456,12 +1813,18 @@ class NowPlayingController(
         val artist = tr?.uploader ?: "Select a song"
         val liked = tr != null && store.isFavorite(tr.id)
 
-        mainTitle.text = title
+        if (mainTitle.text.toString() != title) {
+            mainTitle.text = title
+            mainTitle.isSelected = true
+        }
         mainArtist.text = if (callbacks.getStreamInfo().isNotBlank() && callbacks.getStreamInfo() != "READY") {
             "$artist · ${callbacks.getStreamInfo()}"
         } else artist
 
-        topMiniTitle.text = title
+        if (topMiniTitle.text.toString() != title) {
+            topMiniTitle.text = title
+            topMiniTitle.isSelected = true
+        }
         topMiniArtist.text = artist
 
         pillLikeIcon.setImageDrawable(
@@ -1496,63 +1859,161 @@ class NowPlayingController(
             )
         )
 
-        ImageLoader.load(scope, tr?.thumbnail, heroCover) { ambient ->
-            val target = if (isLight) MobileUiKit.blendColors(Color.parseColor("#F3F1EB"), ambient, 0.16f) else ambient
-            applyAmbientBackground(target, animate = true)
+        // Track switch transition on Dual-Deck Artwork + reset lyric offset
+        val newId = tr?.id
+        if (newId != lastLoadedTrackId) {
+            val prevDrawable = heroCoverFront.drawable
+            val dir = pendingSwipeDirection
+            pendingSwipeDirection = 0
+            lastLoadedTrackId = newId
+            lyricOffsetMs = 0L
+            lastManualLyricsScrollAt = 0L
+            activeLyricIdx = -1
+            lastCurSec = -1
+            lastMaxSec = -1
+            updateOffsetPillText()
+
+            if (prevDrawable != null) {
+                heroCoverBack.animate().cancel()
+                heroCoverBack.setImageDrawable(prevDrawable)
+                heroCoverBack.alpha = 1f
+                heroCoverBack.translationX = 0f
+            } else {
+                heroCoverBack.setImageDrawable(null)
+            }
+
+            ImageLoader.loadWithPalette(scope, tr?.thumbnail, heroCoverFront, fadeIn = false) { pal ->
+                applyPalette(pal, animate = true)
+                heroCoverFront.animate().cancel()
+                val startX = if (dir != 0) (-dir) * artSidePx * 0.28f else 0f
+                heroCoverFront.translationX = startX
+                heroCoverFront.alpha = 0f
+                heroCoverFront.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setDuration(260L)
+                    .setInterpolator(DecelerateInterpolator(2.1f))
+                    .start()
+
+                if (prevDrawable != null) {
+                    heroCoverBack.animate()
+                        .alpha(0f)
+                        .translationX(dir * artSidePx * 0.22f)
+                        .setDuration(240L)
+                        .withEndAction {
+                            heroCoverBack.setImageDrawable(null)
+                            heroCoverBack.translationX = 0f
+                        }
+                        .start()
+                }
+            }
+            ImageLoader.load(scope, tr?.thumbnail, topMiniCover)
+        } else if (heroCoverFront.drawable == null && !tr?.thumbnail.isNullOrBlank()) {
+            ImageLoader.loadWithPalette(scope, tr?.thumbnail, heroCoverFront, fadeIn = true) { pal ->
+                applyPalette(pal, animate = true)
+            }
+            ImageLoader.load(scope, tr?.thumbnail, topMiniCover)
         }
-        ImageLoader.load(scope, tr?.thumbnail, topMiniCover)
     }
 
-    fun onTick(frame: VizFrame, playing: Boolean, posMs: Long, durMs: Long) {
+    fun onTick(
+        frame: VizFrame,
+        playing: Boolean,
+        posMs: Long,
+        durMs: Long,
+        dtSec: Float = 1f / 60f,
+        trackMatchesExo: Boolean = true
+    ) {
+        isCurrentlyPlaying = playing
         if (!isOpen) return
 
-        val playIconType = if (playing) MobileUiKit.Icon.PAUSE else MobileUiKit.Icon.PLAY
-        mainPlayIcon.setImageDrawable(
-            MobileUiKit.VectorIconDrawable(playIconType, if (isLight) Color.WHITE else Color.parseColor("#121315"), dp(30))
-        )
-        topMiniPlayIcon.setImageDrawable(
-            MobileUiKit.VectorIconDrawable(playIconType, cText, dp(24))
-        )
+        val dt = dtSec.coerceIn(0.002f, 0.06f)
+
+        // Cached play/pause icons (zero allocations!)
+        if (lastPlayingIconState != playing) {
+            lastPlayingIconState = playing
+            mainPlayIcon.setImageDrawable(if (playing) mainPauseDrawable else mainPlayDrawable)
+            topMiniPlayIcon.setImageDrawable(if (playing) topMiniPauseDrawable else topMiniPlayDrawable)
+            activeQueueEqBars?.isPlaying = playing
+        }
+
+        // Layer 0 ambient aurora breathing
+        auroraView.step(frame.bass, frame.kick, dt, playing)
 
         if (!isSheetExpanded) {
             if (showVisualizerInHero) {
-                heroVisualizer.updateFrame(frame, playing)
+                heroVisualizer.updateFrame(frame, playing, dt)
                 heroBeatBadge.setTextColor(if (playing && frame.beat > 0.36f) cAccent else cSub)
-            } else if (playing) {
-                val pulse = 1f + frame.kick * 0.022f
-                heroCover.scaleX = heroCover.scaleX + (pulse - heroCover.scaleX) * 0.35f
-                heroCover.scaleY = heroCover.scaleY + (pulse - heroCover.scaleY) * 0.35f
             } else {
-                heroCover.scaleX = 1f
-                heroCover.scaleY = 1f
+                // Apple-Music play/pause cover settle (0.91 paused <-> 1.00 playing) + subtle kick pulse
+                val settleTarget = if (playing) 1.0f else 0.91f
+                val settleAlpha = 1f - exp(-dt * 9.5f)
+                artBaseScale += (settleTarget - artBaseScale) * settleAlpha
+                val kickBoost = if (playing) frame.kick * 0.018f else 0f
+                val finalScale = artBaseScale + kickBoost
+                artDeck.scaleX = finalScale
+                artDeck.scaleY = finalScale
+                artGlowView.updateEnergy(frame.rms, frame.kick, dt, playing)
+                artGlowView.alpha = if (playing) 1f else 0.45f
             }
         } else {
-            topMiniVisualizer.updateFrame(frame, playing)
+            topMiniVisualizer.updateFrame(frame, playing, dt)
         }
 
-        if (durMs > 0L) {
-            val maxSec = (durMs / 1000L).toInt().coerceAtLeast(1)
-            val curSec = (posMs / 1000L).toInt().coerceIn(0, maxSec)
+        lastKnownTrackMatches = trackMatchesExo
+        if (trackMatchesExo) {
+            lastKnownPosMs = posMs
+            if (durMs > 0L) {
+                val maxSec = (durMs / 1000L).toInt().coerceAtLeast(1)
+                val curSec = (posMs / 1000L).toInt().coerceIn(0, maxSec)
+                if (curSec != lastCurSec || maxSec != lastMaxSec) {
+                    val curChanged = curSec != lastCurSec
+                    val maxChanged = maxSec != lastMaxSec
+                    lastCurSec = curSec
+                    lastMaxSec = maxSec
+                    val curStr = if (curChanged) fmtTime(curSec) else null
+                    val maxStr = if (maxChanged) fmtTime(maxSec) else null
+                    if (!isSeekingMain) {
+                        if (maxChanged) {
+                            mainSeek.max = maxSec
+                            mainTotTime.text = maxStr
+                        }
+                        if (curChanged) {
+                            mainSeek.progress = curSec
+                            mainCurTime.text = curStr
+                        }
+                    }
+                    if (!isSeekingMini) {
+                        if (maxChanged) {
+                            topMiniSeek.max = maxSec
+                            topMiniTotTime.text = maxStr
+                        }
+                        if (curChanged) {
+                            topMiniSeek.progress = curSec
+                            topMiniCurTime.text = curStr
+                        }
+                    }
+                }
+            }
+            if (isSheetExpanded && currentSheetTab == 1) {
+                syncActiveLyric(posMs, forceScroll = false)
+            }
+        } else if (lastCurSec != 0 || lastMaxSec != -1) {
+            lastCurSec = 0
+            lastMaxSec = -1
             if (!isSeekingMain) {
-                mainSeek.max = maxSec
-                mainSeek.progress = curSec
-                mainCurTime.text = fmtTime(curSec)
-                mainTotTime.text = fmtTime(maxSec)
+                mainSeek.progress = 0
+                mainCurTime.text = "0:00"
             }
             if (!isSeekingMini) {
-                topMiniSeek.max = maxSec
-                topMiniSeek.progress = curSec
-                topMiniCurTime.text = fmtTime(curSec)
-                topMiniTotTime.text = fmtTime(maxSec)
+                topMiniSeek.progress = 0
+                topMiniCurTime.text = "0:00"
             }
-        }
-
-        if (isSheetExpanded && currentSheetTab == 1) {
-            syncActiveLyric(posMs)
         }
     }
 
     fun refreshQueueList() {
+        activeQueueEqBars = null
         val q = callbacks.getQueue()
         queueHeaderText?.text = "Playing from Queue · ${q.size} ${if (q.size == 1) "song" else "songs"}"
         queueEmptyHint?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
@@ -1560,23 +2021,44 @@ class NowPlayingController(
         queueAdapter?.notifyDataSetChanged()
     }
 
-    fun refreshLyricsView() {
+    fun refreshLyricsView(force: Boolean = false) {
         val col = lyricsListCol ?: return
-        col.removeAllViews()
-        activeLyricIdx = -1
         val res = callbacks.getLyrics()
-        if (res == null) {
-            lyricsSourcePill?.text = "SEARCHING..."
-            col.addView(TextView(ctx).apply {
-                text = "Looking up lyrics..."
-                setTextColor(cSub)
-                textSize = 16f
-                setPadding(0, dp(32), 0, dp(16))
-            })
+        val trId = callbacks.getCurrentTrack()?.id ?: ""
+        val stateKey = if (res == null) {
+            "LOADING::$trId"
+        } else {
+            "$trId::${res.source}::${res.synced}::${res.lines.size}::${res.lines.firstOrNull()?.text.orEmpty()}"
+        }
+        if (!force && stateKey == lastRenderedLyricsKey) {
             return
         }
+        lastRenderedLyricsKey = stateKey
+        col.removeAllViews()
+        activeLyricIdx = -1
+
+        if (res == null) {
+            lyricsSourcePill?.text = "SEARCHING..."
+            lyricsOffsetPill?.visibility = View.GONE
+            val widths = floatArrayOf(0.76f, 0.58f, 0.88f, 0.64f, 0.82f, 0.48f, 0.72f)
+            val availW = (ctx.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(180))
+            for (wFrac in widths) {
+                val skel = ShimmerSkeletonView(ctx).apply {
+                    isLight = this@NowPlayingController.isLight
+                    cornerRadiusDp = 8f
+                    layoutParams = LinearLayout.LayoutParams((availW * wFrac).toInt(), dp(22)).apply {
+                        topMargin = dp(10)
+                        bottomMargin = dp(10)
+                    }
+                }
+                col.addView(skel)
+            }
+            return
+        }
+
         if (res.lines.isEmpty()) {
             lyricsSourcePill?.text = "NOT FOUND"
+            lyricsOffsetPill?.visibility = View.GONE
             col.addView(TextView(ctx).apply {
                 text = "No lyrics matched automatically.\nTap Search Lyrics below to search by title or artist."
                 setTextColor(cSub)
@@ -1586,20 +2068,42 @@ class NowPlayingController(
             })
             return
         }
+
         lyricsSourcePill?.text = res.source
+        lyricsOffsetPill?.visibility = if (res.synced) View.VISIBLE else View.GONE
+        updateOffsetPillText()
+
         res.lines.forEach { line ->
+            val isInstrumental = line.text.isEmpty()
             val tv = TextView(ctx).apply {
-                text = line.text
-                setTextColor(if (res.synced) MobileUiKit.withAlpha(cText, 125) else MobileUiKit.withAlpha(cText, 235))
-                textSize = if (res.synced) 20f else 18f
+                text = if (isInstrumental) "•  •  •" else line.text
+                setTextColor(cText)
+                textSize = if (res.synced) 21.5f else 18.5f
                 setTypeface(null, Typeface.BOLD)
-                setLineSpacing(dp(4).toFloat(), 1.05f)
+                setLineSpacing(dp(4).toFloat(), 1.08f)
                 setPadding(0, dp(10), 0, dp(10))
+                pivotX = 0f
+                if (res.synced) {
+                    alpha = if (isInstrumental) 0.25f else 0.50f
+                    scaleX = 0.92f
+                    scaleY = 0.92f
+                } else {
+                    alpha = 0.92f
+                }
                 if (line.timeMs != null) {
-                    setOnClickListener { callbacks.onSeekTo(line.timeMs) }
+                    setOnClickListener {
+                        lastManualLyricsScrollAt = 0L
+                        val targetMs = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
+                        callbacks.onSeekTo(targetMs)
+                        syncActiveLyric(targetMs, forceScroll = true)
+                    }
                 }
             }
             col.addView(tv)
+        }
+
+        if (res.synced && lastKnownTrackMatches) {
+            lyricsScroll?.post { syncActiveLyric(lastKnownPosMs, forceScroll = true) }
         }
     }
 
@@ -1629,25 +2133,64 @@ class NowPlayingController(
     }
 
     // ── Internal Helpers ──────────────────────────────────────────────────
-    private fun syncActiveLyric(posMs: Long) {
+    private fun syncActiveLyric(posMs: Long, forceScroll: Boolean = false) {
         val res = callbacks.getLyrics() ?: return
         if (!res.synced || res.lines.isEmpty()) return
+
+        val effectivePosMs = posMs + lyricOffsetMs
         var active = -1
         for (i in res.lines.indices) {
             val t = res.lines[i].timeMs ?: continue
-            if (t <= posMs) active = i else break
+            if (t <= effectivePosMs) active = i else break
         }
-        if (active == activeLyricIdx) return
+        if (active == activeLyricIdx && !forceScroll) return
+        val changed = active != activeLyricIdx
         activeLyricIdx = active
+
         val col = lyricsListCol ?: return
+        val scroll = lyricsScroll
+        val now = System.currentTimeMillis()
+        val canAutoScroll = forceScroll || (now - lastManualLyricsScrollAt >= 3500L)
+
         for (i in 0 until col.childCount) {
             val tv = col.getChildAt(i) as? TextView ?: continue
             val isCur = i == active
-            tv.setTextColor(if (isCur) cText else MobileUiKit.withAlpha(cText, 115))
-            tv.textSize = if (isCur) 22f else 19.5f
-            if (isCur) {
-                val targetY = max(0, tv.top - dp(120))
-                lyricsScroll?.smoothScrollTo(0, targetY)
+            val isPast = active >= 0 && i < active
+            val isInstrumental = res.lines.getOrNull(i)?.text?.isEmpty() == true
+
+            val targetScale = when {
+                isCur -> 1.04f
+                isPast -> 0.90f
+                else -> 0.92f
+            }
+            val targetAlpha = when {
+                isCur -> if (isInstrumental) 0.72f else 1.0f
+                isPast -> if (isInstrumental) 0.18f else 0.34f
+                else -> if (isInstrumental) 0.24f else 0.50f
+            }
+
+            if (changed || forceScroll) {
+                tv.pivotX = 0f
+                tv.pivotY = tv.height * 0.5f
+                if (isCur) {
+                    tv.setShadowLayer(dp(12).toFloat(), 0f, 0f, MobileUiKit.withAlpha(currentPalette.glow, 135))
+                } else {
+                    tv.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                }
+                tv.animate().cancel()
+                tv.animate()
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .alpha(targetAlpha)
+                    .setDuration(220L)
+                    .setInterpolator(DecelerateInterpolator(1.8f))
+                    .start()
+            }
+
+            if (isCur && canAutoScroll && scroll != null) {
+                val scrollH = scroll.height.takeIf { it > 0 } ?: dp(360)
+                val targetY = max(0, tv.top - (scrollH * 0.34f).toInt())
+                scroll.smoothScrollTo(0, targetY)
             }
         }
     }
@@ -1710,42 +2253,44 @@ class NowPlayingController(
         }
     }
 
-    private fun applyAmbientBackground(targetColor: Int, animate: Boolean) {
-        val startColor = cAmbient
-        if (!animate || startColor == targetColor) {
-            cAmbient = targetColor
-            paintGradient(targetColor)
-            return
+    private fun applyPalette(palette: AlbumPalette, animate: Boolean) {
+        currentPalette = palette
+        if (::auroraView.isInitialized) {
+            auroraView.setPalette(palette, animate = animate)
         }
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 420L
-            addUpdateListener { anim ->
-                val blended = MobileUiKit.blendColors(startColor, targetColor, anim.animatedValue as Float)
-                cAmbient = blended
-                paintGradient(blended)
-            }
-            start()
+        if (::artGlowView.isInitialized) {
+            artGlowView.setGlowColor(palette.glow, animate = animate)
         }
-    }
 
-    private fun paintGradient(base: Int) {
-        val deep = if (isLight) Color.parseColor("#F3F1EB") else Color.parseColor("#0D0E10")
-        val mid = MobileUiKit.blendColors(base, deep, 0.55f)
-        root.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(base, mid, deep)
-        )
         cSheetBg = if (isLight) {
-            MobileUiKit.blendColors(Color.parseColor("#FAF9F5"), base, 0.14f)
+            MobileUiKit.blendColors(Color.parseColor("#FAF9F5"), palette.primary, 0.14f)
         } else {
-            MobileUiKit.blendColors(Color.parseColor("#141518"), base, 0.34f)
+            MobileUiKit.blendColors(Color.parseColor("#131418"), palette.primary, 0.30f)
         }
+
         if (::sheetPanel.isInitialized) {
-            sheetPanel.background = MobileUiKit.topRoundedDrawable(ctx, cSheetBg, 24)
+            sheetPanel.background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(cSheetBg, if (isLight) 244 else 238),
+                radiusDp = 24,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = if (isLight) 34 else 20,
+                withRipple = false,
+                topOnly = true
+            )
         }
         if (::collapsedSheetDock.isInitialized) {
-            collapsedSheetDock.background = MobileUiKit.topRoundedDrawable(ctx, MobileUiKit.withAlpha(cSheetBg, 215), 20)
+            collapsedSheetDock.background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(cSheetBg, if (isLight) 225 else 205),
+                radiusDp = 22,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = if (isLight) 36 else 22,
+                withRipple = false,
+                topOnly = true
+            )
         }
+        updateLyricsFadeMasks()
     }
 
     private fun makeActionPill(
@@ -1754,12 +2299,19 @@ class NowPlayingController(
         elevated: Boolean = false,
         onClick: () -> Unit
     ): LinearLayout {
-        val fill = if (elevated) MobileUiKit.withAlpha(cSheetBg, 235) else pillBgColor()
-        val stroke = if (elevated) MobileUiKit.withAlpha(cText, 38) else Color.TRANSPARENT
+        val fill = if (elevated) MobileUiKit.withAlpha(cSheetBg, 232) else pillBgColor()
+        val stroke = glassStrokeColor()
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = MobileUiKit.pillDrawable(ctx, fill, stroke, 999)
+            background = MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                fill,
+                radiusDp = 999,
+                strokeColor = stroke,
+                sheenAlpha = if (isLight) 34 else 22,
+                withRipple = true
+            )
             setPadding(dp(14), dp(8), dp(16), dp(8))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(8)
@@ -1772,12 +2324,13 @@ class NowPlayingController(
                 setTypeface(null, Typeface.BOLD)
                 setPadding(dp(7), 0, 0, 0)
             })
-            MobileUiKit.attachPressScale(this, 0.94f)
+            MobileUiKit.attachSpringPress(this, 0.94f)
             setOnClickListener { onClick() }
         }
     }
 
-    private fun pillBgColor(): Int = MobileUiKit.withAlpha(cText, if (isLight) 18 else 26)
+    private fun glassStrokeColor(): Int = if (isLight) Color.argb(38, 20, 22, 26) else Color.parseColor("#26FFFFFF")
+    private fun pillBgColor(): Int = MobileUiKit.withAlpha(if (isLight) Color.WHITE else cText, if (isLight) 150 else 26)
     private fun spaceWeight() = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
     private fun fmtTime(sec: Int): String {
