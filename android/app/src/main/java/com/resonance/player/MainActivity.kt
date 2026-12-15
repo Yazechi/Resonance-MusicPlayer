@@ -4,20 +4,22 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -45,7 +47,9 @@ import kotlin.math.min
 class MainActivity : AppCompatActivity() {
 
     private lateinit var store: LocalStore
-    private val uiHandler = Handler(Looper.getMainLooper())
+    private var lastFrameNanos = 0L
+    private var choreographerRunning = false
+    private val emptyVizFrame = VizFrame()
     private var playJob: Job? = null
     private var lyricsJob: Job? = null
     private var similarJob: Job? = null
@@ -94,16 +98,24 @@ class MainActivity : AppCompatActivity() {
 
     // Core Shell Views
     private lateinit var rootFrame: FrameLayout
+    private lateinit var homeAuroraView: AmbientAuroraView
+    private lateinit var topBarView: LinearLayout
     private lateinit var contentHolder: FrameLayout
     private lateinit var miniDockWrap: LinearLayout
-    private lateinit var miniProgressFill: View
-    private lateinit var miniProgressTrack: FrameLayout
+    private lateinit var miniProgressBar: GlowingProgressBarView
     private lateinit var miniThumb: ImageView
+    private lateinit var miniEqBars: EqualizerBarsView
+    private lateinit var miniEqScrim: View
     private lateinit var miniTitle: TextView
     private lateinit var miniArtist: TextView
     private lateinit var miniPlayIcon: ImageView
     private lateinit var miniLikeIcon: ImageView
-    private val navTabViews = mutableMapOf<String, Pair<ImageView, TextView>>()
+    private lateinit var miniPlayDrawable: Drawable
+    private lateinit var miniPauseDrawable: Drawable
+    private var lastMiniPlayingState: Boolean? = null
+    private var currentAlbumPalette: AlbumPalette = ImageLoader.defaultPalette(false)
+    private val activeEqViews = mutableListOf<EqualizerBarsView>()
+    private val navTabViews = mutableMapOf<String, Triple<FrameLayout, ImageView, TextView>>()
 
     // Search Overlay Views
     private lateinit var searchOverlay: LinearLayout
@@ -167,36 +179,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val tickRunnable = object : Runnable {
-        override fun run() {
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!choreographerRunning) return
+            val dtSec = if (lastFrameNanos > 0L) {
+                ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.06f)
+            } else {
+                1f / 60f
+            }
+            lastFrameNanos = frameTimeNanos
+
             val svc = PlaybackService.instance
             val exo = svc?.getExoPlayer()
             val playing = exo?.isPlaying == true
             val posMs = max(0L, exo?.currentPosition ?: 0L)
             val durMs = max(0L, exo?.duration ?: 0L)
-            val frame = svc?.audioTap?.latestFrame ?: VizFrame()
+            val curId = currentTrack?.id
+            val exoId = exo?.currentMediaItem?.mediaId
+            val trackMatchesExo = curId != null && curId == exoId
+            val frame = if (svc != null && playing && trackMatchesExo) {
+                svc.audioTap.analyzeAt(posMs, dtSec)
+            } else {
+                emptyVizFrame
+            }
 
-            // Mini-player play icon + thin live progress bar
-            miniPlayIcon.setImageDrawable(
-                MobileUiKit.VectorIconDrawable(
-                    if (playing) MobileUiKit.Icon.PAUSE else MobileUiKit.Icon.PLAY,
-                    cText,
-                    dp(22)
-                )
-            )
-            if (durMs > 0L && miniProgressTrack.width > 0) {
-                val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
-                val targetW = (miniProgressTrack.width * frac).toInt()
-                if (miniProgressFill.layoutParams.width != targetW) {
-                    miniProgressFill.layoutParams = FrameLayout.LayoutParams(targetW, dp(2))
+            // Cached mini-player play/pause drawable (zero per-frame allocations!)
+            if (lastMiniPlayingState != playing) {
+                lastMiniPlayingState = playing
+                if (::miniPlayIcon.isInitialized) {
+                    miniPlayIcon.setImageDrawable(if (playing) miniPauseDrawable else miniPlayDrawable)
+                }
+                if (::miniEqBars.isInitialized) {
+                    miniEqBars.isPlaying = playing
+                    miniEqBars.visibility = if (playing) View.VISIBLE else View.GONE
+                    miniEqScrim.visibility = if (playing) View.VISIBLE else View.GONE
+                }
+                for (eq in activeEqViews) {
+                    eq.isPlaying = playing
                 }
             }
 
-            if (::nowPlaying.isInitialized && nowPlaying.isOpen) {
-                nowPlaying.onTick(frame, playing, posMs, durMs)
+            // Zero-relayout glowing mini-player progress strip
+            if (::miniProgressBar.isInitialized) {
+                val frac = if (trackMatchesExo && durMs > 0L) {
+                    (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                miniProgressBar.setProgress(frac)
             }
-            uiHandler.postDelayed(this, 33L)
+
+            // Home header aurora subtle motion when home tab is visible
+            val npOpen = ::nowPlaying.isInitialized && nowPlaying.isOpen
+            if (!npOpen && activeTab == "home" && ::homeAuroraView.isInitialized && homeAuroraView.visibility == View.VISIBLE) {
+                homeAuroraView.step(frame.bass, frame.kick, dtSec, playing)
+            }
+
+            if (npOpen) {
+                nowPlaying.onTick(frame, playing, posMs, durMs, dtSec, trackMatchesExo)
+            }
+            Choreographer.getInstance().postFrameCallback(this)
         }
+    }
+
+    private fun startChoreographer() {
+        if (choreographerRunning) return
+        choreographerRunning = true
+        lastFrameNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun stopChoreographer() {
+        choreographerRunning = false
+        lastFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -213,11 +267,20 @@ class MainActivity : AppCompatActivity() {
 
         buildShell()
         loadInitialHomeMix()
-        uiHandler.post(tickRunnable)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startChoreographer()
+    }
+
+    override fun onPause() {
+        stopChoreographer()
+        super.onPause()
     }
 
     override fun onDestroy() {
-        uiHandler.removeCallbacks(tickRunnable)
+        stopChoreographer()
         super.onDestroy()
     }
 
@@ -260,7 +323,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildShell() {
         applyPalette()
+        miniPlayDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PLAY, cText, dp(22))
+        miniPauseDrawable = MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.PAUSE, cText, dp(22))
+        lastMiniPlayingState = null
+        currentAlbumPalette = ImageLoader.getCachedPalette(currentTrack?.thumbnail)
+            ?: ImageLoader.defaultPalette(isLight)
+
         rootFrame = FrameLayout(this).apply { setBackgroundColor(cCanvas) }
+
+        // Ambient Aurora Header backdrop (sits behind transparent Home app bar & top mood strip)
+        homeAuroraView = AmbientAuroraView(this).apply {
+            isLight = this@MainActivity.isLight
+            fadeToBottomColor = cCanvas
+            setPalette(currentAlbumPalette, animate = false)
+            visibility = if (activeTab == "home") View.VISIBLE else View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(250),
+                Gravity.TOP
+            )
+        }
+        rootFrame.addView(homeAuroraView)
 
         val mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -270,11 +353,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // ── Sleek Mobile App Bar (YouTube Music Style) ────────────────────
-        val topBar = LinearLayout(this).apply {
+        // ── Sleek Mobile App Bar (Transparent over Home Aurora) ───────────
+        topBarView = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(cCanvas)
+            setBackgroundColor(if (activeTab == "home") Color.TRANSPARENT else cCanvas)
             setPadding(dp(16), dp(12), dp(12), dp(10))
         }
         val logoBadge = FrameLayout(this).apply {
@@ -298,11 +381,13 @@ class MainActivity : AppCompatActivity() {
         }
         val searchIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.SEARCH, 22, cText, 9).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { openSearchOverlay() }
         }
         val keyTint = if (store.geminiApiKey.isNotBlank()) cAccent else cSub
         val keyIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.KEY, 20, keyTint, 9).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { showApiKeySheet() }
         }
         val themeIconBtn = MobileUiKit.iconView(
@@ -313,45 +398,54 @@ class MainActivity : AppCompatActivity() {
             9
         ).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener {
                 store.isLightTheme = !store.isLightTheme
                 buildShell()
             }
         }
 
-        topBar.addView(logoBadge)
-        topBar.addView(brandWordmark)
-        topBar.addView(searchIconBtn)
-        topBar.addView(keyIconBtn)
-        topBar.addView(themeIconBtn)
+        topBarView.addView(logoBadge)
+        topBarView.addView(brandWordmark)
+        topBarView.addView(searchIconBtn)
+        topBarView.addView(keyIconBtn)
+        topBarView.addView(themeIconBtn)
 
         // ── Main Content Holder ───────────────────────────────────────────
         contentHolder = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // ── Persistent Bottom Mini-Player Dock (with Live Progress Strip) ─
+        // ── Floating Glassmorphic Mini-Player Pill (with Glowing Bottom Progress) ─
+        val pillStroke = if (isLight) Color.argb(38, 20, 22, 26) else Color.parseColor("#26FFFFFF")
         miniDockWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cElevated)
+            background = MobileUiKit.glassSurfaceDrawable(
+                this@MainActivity,
+                MobileUiKit.withAlpha(cElevated, if (isLight) 242 else 226),
+                radiusDp = 16,
+                strokeColor = pillStroke,
+                sheenAlpha = if (isLight) 38 else 24,
+                withRipple = false
+            )
+            elevation = dp(8).toFloat()
+            MobileUiKit.applyRoundedOutline(this, 16)
             visibility = if (currentTrack != null) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = dp(10)
+                rightMargin = dp(10)
+                bottomMargin = dp(6)
+            }
         }
-        miniProgressTrack = FrameLayout(this).apply {
-            setBackgroundColor(MobileUiKit.withAlpha(cText, 24))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
-        }
-        miniProgressFill = View(this).apply {
-            setBackgroundColor(cAccent)
-            layoutParams = FrameLayout.LayoutParams(0, dp(2))
-        }
-        miniProgressTrack.addView(miniProgressFill)
-        miniDockWrap.addView(miniProgressTrack)
 
         val miniRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(10), dp(8))
-            background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 0)
+            setPadding(dp(10), dp(8), dp(8), dp(6))
+            background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 16)
             setOnClickListener { nowPlaying.open() }
         }
         var miniDownX = 0f
@@ -379,12 +473,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val miniThumbWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            MobileUiKit.applyRoundedOutline(this, 10)
+        }
         miniThumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(cInset)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            MobileUiKit.applyRoundedOutline(this, 8)
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+        miniEqScrim = View(this).apply {
+            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        miniEqBars = EqualizerBarsView(this).apply {
+            barColor = cAccent
+            isPlaying = false
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(14), Gravity.CENTER)
+        }
+        miniThumbWrap.addView(miniThumb)
+        miniThumbWrap.addView(miniEqScrim)
+        miniThumbWrap.addView(miniEqBars)
+
         val miniMeta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -412,26 +524,45 @@ class MainActivity : AppCompatActivity() {
 
         miniLikeIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.HEART_OUTLINE, 20, cSub, 8).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.88f)
             setOnClickListener {
                 currentTrack?.let { toggleFavoriteWithFeedback(it) }
             }
         }
-        miniPlayIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.PLAY, 22, cText, 8).apply {
+        miniPlayIcon = ImageView(this).apply {
+            setImageDrawable(miniPlayDrawable)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val pad = dp(8)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.88f)
             setOnClickListener { togglePlayPause() }
         }
         val miniNextIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.NEXT, 20, cText, 8).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.88f)
             setOnClickListener { playNext() }
         }
-        miniRow.addView(miniThumb)
+        miniRow.addView(miniThumbWrap)
         miniRow.addView(miniMeta)
         miniRow.addView(miniLikeIcon)
         miniRow.addView(miniPlayIcon)
         miniRow.addView(miniNextIcon)
         miniDockWrap.addView(miniRow)
 
-        // ── Clean 4-Tab Mobile Bottom Navigation ──────────────────────────
+        miniProgressBar = GlowingProgressBarView(this).apply {
+            accentColor = cAccent
+            trackColor = MobileUiKit.withAlpha(cText, if (isLight) 26 else 32)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(7)).apply {
+                leftMargin = dp(10)
+                rightMargin = dp(10)
+                bottomMargin = dp(3)
+            }
+        }
+        miniDockWrap.addView(miniProgressBar)
+
+        // ── 4-Tab Mobile Bottom Navigation (56×30dp Active Pill + Overshoot Bounce) ─
         val bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(cPanel)
@@ -448,30 +579,46 @@ class MainActivity : AppCompatActivity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(4))
+                setPadding(dp(2), dp(2), dp(2), dp(2))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 12)
-                setOnClickListener {
-                    if (activeTab != key) {
-                        activeTab = key
-                        renderActiveTab(animate = true)
-                    }
-                }
             }
-            val iv = MobileUiKit.iconView(this, icon, 22, cSub, 2)
+            val pillWrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(30))
+            }
+            val iv = MobileUiKit.iconView(this, icon, 21, cSub, 0).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER)
+            }
+            pillWrap.addView(iv)
+
             val tv = TextView(this).apply {
                 text = label
                 textSize = 11f
                 gravity = Gravity.CENTER
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, dp(3), 0, 0)
             }
-            item.addView(iv)
+            item.addView(pillWrap)
             item.addView(tv)
-            navTabViews[key] = iv to tv
+            item.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                iv.animate().cancel()
+                iv.scaleX = 0.78f
+                iv.scaleY = 0.78f
+                iv.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(300L)
+                    .setInterpolator(OvershootInterpolator(2.4f))
+                    .start()
+                if (activeTab != key) {
+                    activeTab = key
+                    renderActiveTab(animate = true)
+                }
+            }
+            navTabViews[key] = Triple(pillWrap, iv, tv)
             bottomNav.addView(item)
         }
 
-        mainCol.addView(topBar)
+        mainCol.addView(topBarView)
         mainCol.addView(contentHolder)
         mainCol.addView(miniDockWrap)
         mainCol.addView(divider())
@@ -517,7 +664,7 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onToggleFavorite(track: Track) = toggleFavoriteWithFeedback(track)
         override fun onSeekTo(posMs: Long) {
-            PlaybackService.instance?.getExoPlayer()?.seekTo(posMs)
+            PlaybackService.instance?.seekTo(posMs)
         }
         override fun onOpenAudioStudio() = showAudioStudioSheet()
         override fun onOpenTrackMenu(track: Track, onRemove: (() -> Unit)?) {
@@ -567,18 +714,33 @@ class MainActivity : AppCompatActivity() {
 
     // ── Tab Router ────────────────────────────────────────────────────────
     private fun renderActiveTab(animate: Boolean = false) {
+        activeEqViews.clear()
+        val isHome = activeTab == "home"
+        if (::homeAuroraView.isInitialized) {
+            homeAuroraView.visibility = if (isHome) View.VISIBLE else View.GONE
+        }
+        if (::topBarView.isInitialized) {
+            topBarView.setBackgroundColor(if (isHome) Color.TRANSPARENT else cCanvas)
+        }
+
         val navIcons = mapOf(
             "home" to MobileUiKit.Icon.HOME,
             "library" to MobileUiKit.Icon.LIBRARY,
             "insights" to MobileUiKit.Icon.INSIGHTS,
             "ai" to MobileUiKit.Icon.AI
         )
-        for ((k, pair) in navTabViews) {
+        for ((k, triple) in navTabViews) {
+            val (pillWrap, iv, tv) = triple
             val act = k == activeTab
-            val color = if (act) cText else cSub
-            pair.first.setImageDrawable(MobileUiKit.VectorIconDrawable(navIcons[k]!!, if (act) cAccent else cSub, dp(22)))
-            pair.second.setTextColor(color)
-            pair.second.setTypeface(null, if (act) Typeface.BOLD else Typeface.NORMAL)
+            pillWrap.background = if (act) {
+                GradientDrawable().apply {
+                    setColor(MobileUiKit.withAlpha(cAccent, if (isLight) 34 else 46))
+                    cornerRadius = dp(999).toFloat()
+                }
+            } else null
+            iv.setImageDrawable(MobileUiKit.VectorIconDrawable(navIcons[k]!!, if (act) cAccent else cSub, dp(21)))
+            tv.setTextColor(if (act) cText else cSub)
+            tv.setTypeface(null, if (act) Typeface.BOLD else Typeface.NORMAL)
         }
 
         val view = when (activeTab) {
@@ -681,24 +843,52 @@ class MainActivity : AppCompatActivity() {
         col.addView(sectionHdr)
 
         if (carouselSource.isEmpty()) {
-            val loadingCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
-                setPadding(dp(20), dp(36), dp(20), dp(36))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    leftMargin = dp(16)
-                    rightMargin = dp(16)
-                    bottomMargin = dp(16)
+            if (loadingHomeMix) {
+                val screenW = resources.displayMetrics.widthPixels
+                val gapPx = dp(8)
+                val sidePad = dp(16)
+                val cellSize = ((screenW - sidePad * 2 - gapPx * 2) / 3).coerceAtLeast(dp(92))
+                val skelGrid = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(sidePad, 0, sidePad, dp(14))
                 }
-            }
-            loadingCard.addView(TextView(this).apply {
-                text = if (loadingHomeMix) "Loading your music wall..." else "Search or play songs to build your 3×3 Listen Again wall"
-                setTextColor(cSub)
-                textSize = 13.5f
-                gravity = Gravity.CENTER
-            })
-            if (!loadingHomeMix) {
+                for (r in 0 until 3) {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellSize).apply {
+                            if (r > 0) topMargin = gapPx
+                        }
+                    }
+                    for (c in 0 until 3) {
+                        row.addView(ShimmerSkeletonView(this).apply {
+                            isLight = this@MainActivity.isLight
+                            cornerRadiusDp = 10f
+                            layoutParams = LinearLayout.LayoutParams(0, cellSize, 1f).apply {
+                                if (c > 0) marginStart = gapPx
+                            }
+                        })
+                    }
+                    skelGrid.addView(row)
+                }
+                col.addView(skelGrid)
+            } else {
+                val loadingCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+                    setPadding(dp(20), dp(36), dp(20), dp(36))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(16)
+                        rightMargin = dp(16)
+                        bottomMargin = dp(16)
+                    }
+                }
+                loadingCard.addView(TextView(this).apply {
+                    text = "Search or play songs to build your 3×3 Listen Again wall"
+                    setTextColor(cSub)
+                    textSize = 13.5f
+                    gravity = Gravity.CENTER
+                })
                 loadingCard.addView(TextView(this).apply {
                     text = "Search YouTube"
                     setTextColor(Color.WHITE)
@@ -709,10 +899,11 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(12)
                     }
+                    MobileUiKit.attachSpringPress(this, 0.94f)
                     setOnClickListener { openSearchOverlay() }
                 })
+                col.addView(loadingCard)
             }
-            col.addView(loadingCard)
         } else {
             // Chunk strictly unique tracks into up to 3 pages of 9 (3x3 grid per page — zero duplicates!)
             val pages = carouselSource.chunked(9).take(3)
@@ -846,7 +1037,9 @@ class MainActivity : AppCompatActivity() {
         col.addView(mixHdr)
 
         if (loadingHomeMix && homeMixTracks.isEmpty()) {
-            col.addView(emptyHint("Curating song mixes..."))
+            for (i in 0 until 5) {
+                col.addView(buildShimmerTrackRow(titleFrac = if (i % 2 == 0) 0.72f else 0.58f))
+            }
         } else if (homeMixTracks.isEmpty()) {
             col.addView(emptyHint("Tap a mood pill above or search a song to generate mixes."))
         } else {
@@ -889,19 +1082,31 @@ class MainActivity : AppCompatActivity() {
             }
             addView(scrim)
 
-            // Playing indicator badge if active
+            // Live EqualizerBarsView badge if active
             if (currentTrack?.id == track.id) {
-                val badge = View(this@MainActivity).apply {
+                val badgeWrap = FrameLayout(this@MainActivity).apply {
                     background = GradientDrawable().apply {
-                        setColor(cAccent)
-                        cornerRadius = dp(4).toFloat()
+                        setColor(Color.argb(185, 10, 11, 14))
+                        cornerRadius = dp(6).toFloat()
                     }
-                    layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END).apply {
-                        topMargin = dp(7)
-                        marginEnd = dp(7)
+                    setPadding(dp(5), dp(4), dp(5), dp(4))
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = dp(6)
+                        marginEnd = dp(6)
                     }
                 }
-                addView(badge)
+                val eq = EqualizerBarsView(this@MainActivity).apply {
+                    barColor = cAccent
+                    isPlaying = isExoPlaying()
+                    layoutParams = FrameLayout.LayoutParams(dp(13), dp(11), Gravity.CENTER)
+                }
+                activeEqViews.add(eq)
+                badgeWrap.addView(eq)
+                addView(badgeWrap)
             }
 
             // Crisp title at bottom of card
@@ -1555,7 +1760,13 @@ class MainActivity : AppCompatActivity() {
     private fun renderSearchBody() {
         searchBodyHolder.removeAllViews()
         if (searchingNow) {
-            searchBodyHolder.addView(emptyHint("Searching YouTube..."))
+            val skelCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(8), 0, dp(16))
+            }
+            val fracs = floatArrayOf(0.74f, 0.58f, 0.82f, 0.64f, 0.70f, 0.52f, 0.76f)
+            for (f in fracs) skelCol.addView(buildShimmerTrackRow(titleFrac = f))
+            searchBodyHolder.addView(skelCol)
             return
         }
         if (searchResults.isNotEmpty()) {
@@ -1634,14 +1845,31 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(8), dp(10), dp(8))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-            val thumb = ImageView(this@MainActivity).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(cInset)
+            val thumbWrap = FrameLayout(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
                 MobileUiKit.applyRoundedOutline(this, 8)
             }
+            val thumb = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(cInset)
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
             ImageLoader.load(lifecycleScope, tr.thumbnail, thumb)
-            addView(thumb)
+            thumbWrap.addView(thumb)
+            if (isActive) {
+                thumbWrap.addView(View(this@MainActivity).apply {
+                    setBackgroundColor(Color.argb(128, 0, 0, 0))
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                })
+                val eq = EqualizerBarsView(this@MainActivity).apply {
+                    barColor = cAccent
+                    isPlaying = isExoPlaying()
+                    layoutParams = FrameLayout.LayoutParams(dp(18), dp(15), Gravity.CENTER)
+                }
+                activeEqViews.add(eq)
+                thumbWrap.addView(eq)
+            }
+            addView(thumbWrap)
 
             val meta = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1733,16 +1961,33 @@ class MainActivity : AppCompatActivity() {
                     row.addView(grip)
                 }
 
-                val thumb = ImageView(this@MainActivity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(cInset)
+                val thumbWrap = FrameLayout(this@MainActivity).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                         if (!allowReorder) marginStart = dp(4)
                     }
                     MobileUiKit.applyRoundedOutline(this, 8)
                 }
+                val thumb = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(cInset)
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
                 ImageLoader.load(lifecycleScope, tr.thumbnail, thumb)
-                row.addView(thumb)
+                thumbWrap.addView(thumb)
+                if (isPlaying) {
+                    thumbWrap.addView(View(this@MainActivity).apply {
+                        setBackgroundColor(Color.argb(128, 0, 0, 0))
+                        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    })
+                    val eq = EqualizerBarsView(this@MainActivity).apply {
+                        barColor = cAccent
+                        this.isPlaying = isExoPlaying()
+                        layoutParams = FrameLayout.LayoutParams(dp(18), dp(15), Gravity.CENTER)
+                    }
+                    activeEqViews.add(eq)
+                    thumbWrap.addView(eq)
+                }
+                row.addView(thumbWrap)
 
                 val meta = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -2439,7 +2684,7 @@ class MainActivity : AppCompatActivity() {
             btnRow.addView(pillTabButton("Cancel", false) { dialog.dismiss() })
             btnRow.addView(spaceX(8))
             btnRow.addView(accentPill("Find Lyrics") {
-                fetchLyrics(tr, tIn.text.toString().trim(), aIn.text.toString().trim())
+                fetchLyrics(tr, tIn.text.toString().trim(), aIn.text.toString().trim(), forceRefresh = true)
                 dialog.dismiss()
             })
             col.addView(btnRow)
@@ -2557,6 +2802,12 @@ class MainActivity : AppCompatActivity() {
                 currentTrack = updated
                 currentStreamInfo = "${stream.codec} · ${stream.bitrateKbps}kbps"
                 PlaybackService.instance?.playStream(updated, stream)
+                if (track.durationSeconds <= 0 && stream.durationSeconds > 0) {
+                    val curLyr = currentLyrics
+                    if (curLyr == null || !curLyr.synced || curLyr.lines.isEmpty()) {
+                        fetchLyrics(updated, forceRefresh = true)
+                    }
+                }
                 if (store.recordPlay(updated)) {
                     if (activeTab == "home" || activeTab == "insights") renderActiveTab()
                 }
@@ -2604,17 +2855,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun fetchLyrics(track: Track, overrideTitle: String? = null, overrideArtist: String? = null) {
+    private fun fetchLyrics(
+        track: Track,
+        overrideTitle: String? = null,
+        overrideArtist: String? = null,
+        forceRefresh: Boolean = false
+    ) {
         currentLyrics = null
-        if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView()
+        if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView(force = true)
         lyricsJob?.cancel()
         lyricsJob = lifecycleScope.launch {
-            currentLyrics = LyricsRepository.fetchLyrics(
-                overrideTitle ?: track.title,
-                overrideArtist ?: track.uploader,
-                track.durationSeconds
+            val result = LyricsRepository.fetchLyrics(
+                trackId = track.id,
+                rawTitle = overrideTitle ?: track.title,
+                rawArtist = overrideArtist ?: track.uploader,
+                durationSec = track.durationSeconds,
+                forceRefresh = forceRefresh
             )
-            if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView()
+            if (currentTrack?.id != track.id) return@launch
+            currentLyrics = result
+            if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView(force = true)
         }
     }
 
@@ -2663,10 +2923,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun onTrackFinished() {
         if (repeatMode == 2 && currentTrack != null) {
-            PlaybackService.instance?.getExoPlayer()?.let {
-                it.seekTo(0)
-                it.play()
-            }
+            PlaybackService.instance?.seekTo(0L)
+            PlaybackService.instance?.getExoPlayer()?.play()
             return
         }
         playNext()
@@ -2714,11 +2972,53 @@ class MainActivity : AppCompatActivity() {
                 dp(20)
             )
         )
-        ImageLoader.load(lifecycleScope, tr?.thumbnail, miniThumb)
+        ImageLoader.loadWithPalette(lifecycleScope, tr?.thumbnail, miniThumb) { pal ->
+            currentAlbumPalette = pal
+            if (::homeAuroraView.isInitialized) {
+                homeAuroraView.setPalette(pal, animate = true)
+            }
+        }
         if (::nowPlaying.isInitialized) {
             nowPlaying.syncMeta()
             nowPlaying.refreshQueueList()
         }
+    }
+
+    private fun isExoPlaying(): Boolean = PlaybackService.instance?.getExoPlayer()?.isPlaying == true
+
+    private fun buildShimmerTrackRow(titleFrac: Float = 0.68f): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(ShimmerSkeletonView(this).apply {
+            isLight = this@MainActivity.isLight
+            cornerRadiusDp = 8f
+            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+        })
+        val meta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(12)
+            }
+        }
+        val availW = (resources.displayMetrics.widthPixels - dp(104)).coerceAtLeast(dp(140))
+        meta.addView(ShimmerSkeletonView(this).apply {
+            isLight = this@MainActivity.isLight
+            cornerRadiusDp = 5f
+            layoutParams = LinearLayout.LayoutParams((availW * titleFrac).toInt(), dp(14))
+        })
+        meta.addView(ShimmerSkeletonView(this).apply {
+            isLight = this@MainActivity.isLight
+            cornerRadiusDp = 5f
+            layoutParams = LinearLayout.LayoutParams((availW * (titleFrac * 0.62f)).toInt(), dp(11)).apply {
+                topMargin = dp(7)
+            }
+        })
+        row.addView(meta)
+        return row
     }
 
     // ── Small UI Builders ─────────────────────────────────────────────────
