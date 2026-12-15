@@ -12,12 +12,17 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -451,18 +456,94 @@ object MobileUiKit {
         }
     }
 
-    fun attachPressScale(view: View, pressedScale: Float = 0.95f) {
+    fun attachSpringPress(view: View, pressedScale: Float = 0.94f, haptic: Boolean = true) {
         view.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(pressedScale).scaleY(pressedScale).setDuration(90L).start()
+                    if (haptic) {
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(pressedScale)
+                        .scaleY(pressedScale)
+                        .setDuration(85L)
+                        .setInterpolator(DecelerateInterpolator(1.5f))
+                        .start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(150L).start()
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.8f))
+                        .start()
                 }
             }
             false
         }
+    }
+
+    fun attachPressScale(view: View, pressedScale: Float = 0.95f) {
+        attachSpringPress(view, pressedScale, haptic = true)
+    }
+
+    fun enableTabularNumerals(tv: TextView) {
+        tv.fontFeatureSettings = "tnum"
+    }
+
+    fun enableMarquee(tv: TextView) {
+        tv.isSingleLine = true
+        tv.maxLines = 1
+        tv.ellipsize = TextUtils.TruncateAt.MARQUEE
+        tv.marqueeRepeatLimit = -1
+        tv.setHorizontallyScrolling(true)
+        tv.isSelected = true
+    }
+
+    /**
+     * GPU-safe translucent glassmorphic surface (2-layer LayerDrawable: translucent base +
+     * subtle top vertical specular sheen + hairline border, optionally wrapped in RippleDrawable).
+     */
+    fun glassSurfaceDrawable(
+        ctx: Context,
+        fillColor: Int,
+        radiusDp: Int = 16,
+        strokeColor: Int = Color.parseColor("#26FFFFFF"),
+        sheenAlpha: Int = 26,
+        withRipple: Boolean = true,
+        topOnly: Boolean = false
+    ): Drawable {
+        val d = ctx.resources.displayMetrics.density
+        val r = radiusDp * d
+        val radii = if (topOnly) floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) else null
+
+        val base = GradientDrawable().apply {
+            setColor(fillColor)
+            if (radii != null) cornerRadii = radii else cornerRadius = r
+            if (strokeColor != Color.TRANSPARENT) {
+                setStroke((1f * d).toInt().coerceAtLeast(1), strokeColor)
+            }
+        }
+        val sheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                withAlpha(Color.WHITE, sheenAlpha),
+                withAlpha(Color.WHITE, (sheenAlpha * 0.25f).toInt()),
+                Color.TRANSPARENT
+            )
+        ).apply {
+            if (radii != null) cornerRadii = radii else cornerRadius = r
+        }
+        val layer = LayerDrawable(arrayOf(base, sheen))
+        if (!withRipple) return layer
+
+        val mask = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            if (radii != null) cornerRadii = radii else cornerRadius = r
+        }
+        return RippleDrawable(ColorStateList.valueOf(withAlpha(Color.WHITE, 34)), layer, mask)
     }
 
     fun pillDrawable(ctx: Context, fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 999): Drawable {
