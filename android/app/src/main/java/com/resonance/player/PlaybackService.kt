@@ -274,7 +274,9 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                onPlaybackError?.invoke(error.message ?: error.errorCodeName)
+                val rootCause = error.cause?.message?.takeIf { it.isNotBlank() }
+                val detail = rootCause ?: error.message ?: error.errorCodeName
+                onPlaybackError?.invoke(detail)
             }
         })
 
