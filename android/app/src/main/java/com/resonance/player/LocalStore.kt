@@ -156,6 +156,178 @@ class LocalStore(context: Context) {
         return pl
     }
 
+    fun createPlaylistWithTracks(name: String, tracks: List<Track>, description: String = ""): Playlist {
+        val all = getPlaylists()
+        val deduped = tracks.distinctBy { it.id }.toMutableList()
+        val pl = Playlist(
+            id = UUID.randomUUID().toString(),
+            name = name.trim().ifBlank { "Imported Playlist" },
+            description = description.trim(),
+            tracks = deduped
+        )
+        all.add(0, pl)
+        savePlaylists(all)
+        return pl
+    }
+
+    /**
+     * Imports Resonance PC / Android JSON playlists.
+     * Accepts: single playlist object { name, tracks }, { playlists: [...] }, array of playlists, or array of tracks.
+     */
+    fun importFromJson(rawJson: String, fallbackName: String = "Imported Playlist"): List<Playlist> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("JSON file is empty")
+        val imported = mutableListOf<Playlist>()
+
+        fun parsePlaylistObj(o: JSONObject, defName: String): Playlist? {
+            val tArr = o.optJSONArray("tracks") ?: return null
+            val list = mutableListOf<Track>()
+            val seen = mutableSetOf<String>()
+            for (i in 0 until tArr.length()) {
+                val to = tArr.optJSONObject(i) ?: continue
+                val id = to.optString("id", "").ifBlank {
+                    YouTubeExtractor.extractVideoId(to.optString("url", "")) ?: ""
+                }
+                val title = to.optString("title", "").trim()
+                if (id.isNotBlank() && seen.add(id)) {
+                    val durSec = to.optInt("durationSeconds", 0).let {
+                        if (it > 0) it else YouTubeExtractor.parseDurationToSeconds(to.optString("duration", ""))
+                    }
+                    list.add(
+                        Track(
+                            id = id,
+                            title = title.ifBlank { "Track ($id)" },
+                            uploader = to.optString("uploader", to.optString("artist", "YouTube")).ifBlank { "YouTube" },
+                            duration = to.optString("duration", if (durSec > 0) "${durSec / 60}:${String.format("%02d", durSec % 60)}" else ""),
+                            durationSeconds = durSec,
+                            thumbnail = to.optString("thumbnail", "").ifBlank {
+                                if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
+                            }
+                        )
+                    )
+                }
+            }
+            if (list.isEmpty()) return null
+            val name = o.optString("name", defName).ifBlank { defName }
+            val desc = o.optString("description", "")
+            return createPlaylistWithTracks(name, list, desc)
+        }
+
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            val first = arr.optJSONObject(0)
+            if (first != null && first.has("tracks")) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        parsePlaylistObj(obj, "$fallbackName ${i + 1}")?.let { imported.add(it) }
+                    }
+                }
+            } else {
+                val wrap = JSONObject().apply {
+                    put("name", fallbackName)
+                    put("tracks", arr)
+                }
+                parsePlaylistObj(wrap, fallbackName)?.let { imported.add(it) }
+            }
+        } else {
+            val obj = JSONObject(trimmed)
+            val pls = obj.optJSONArray("playlists")
+            if (pls != null) {
+                for (i in 0 until pls.length()) {
+                    pls.optJSONObject(i)?.let { p ->
+                        parsePlaylistObj(p, "$fallbackName ${i + 1}")?.let { imported.add(it) }
+                    }
+                }
+            } else {
+                parsePlaylistObj(obj, fallbackName)?.let { imported.add(it) }
+            }
+        }
+
+        if (imported.isEmpty()) throw IllegalArgumentException("No valid tracks found in JSON file")
+        return imported
+    }
+
+    /**
+     * Imports standard M3U / M3U8 playlists containing YouTube URLs or IDs (matching PC export format).
+     */
+    fun importFromM3u(rawM3u: String, fallbackName: String = "Imported M3U"): Playlist {
+        val lines = rawM3u.split(Regex("\\r?\\n")).map { it.trim() }.filter { it.isNotEmpty() }
+        var plName = fallbackName
+        var pendingTitle = ""
+        var pendingArtist = ""
+        var pendingDur = 0
+        val tracks = mutableListOf<Track>()
+        val seen = mutableSetOf<String>()
+
+        for (line in lines) {
+            when {
+                line.startsWith("#PLAYLIST:", ignoreCase = true) -> {
+                    plName = line.substringAfter(":").trim().ifBlank { fallbackName }
+                }
+                line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                    val body = line.substringAfter(":")
+                    val durPart = body.substringBefore(",").trim().toIntOrNull() ?: 0
+                    pendingDur = if (durPart > 0) durPart else 0
+                    val label = body.substringAfter(",", "").trim()
+                    if (label.contains(" - ")) {
+                        pendingArtist = label.substringBefore(" - ").trim()
+                        pendingTitle = label.substringAfter(" - ").trim()
+                    } else {
+                        pendingTitle = label
+                        pendingArtist = ""
+                    }
+                }
+                line.startsWith("#") -> { /* ignore other M3U comments */ }
+                else -> {
+                    val vid = YouTubeExtractor.extractVideoId(line)
+                    if (vid != null && seen.add(vid)) {
+                        val durStr = if (pendingDur > 0) "${pendingDur / 60}:${String.format("%02d", pendingDur % 60)}" else ""
+                        tracks.add(
+                            Track(
+                                id = vid,
+                                title = pendingTitle.ifBlank { "YouTube Track ($vid)" },
+                                uploader = pendingArtist.ifBlank { "YouTube" },
+                                duration = durStr,
+                                durationSeconds = pendingDur,
+                                thumbnail = "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                            )
+                        )
+                    }
+                    pendingTitle = ""
+                    pendingArtist = ""
+                    pendingDur = 0
+                }
+            }
+        }
+        if (tracks.isEmpty()) throw IllegalArgumentException("No YouTube tracks found in M3U file")
+        return createPlaylistWithTracks(plName, tracks)
+    }
+
+    fun exportPlaylistJson(pl: Playlist): String {
+        val o = JSONObject().apply {
+            put("name", pl.name)
+            put("description", pl.description)
+            put("exportedAt", System.currentTimeMillis())
+            val arr = JSONArray()
+            for (t in pl.tracks) arr.put(trackToJson(t))
+            put("tracks", arr)
+        }
+        return o.toString(2)
+    }
+
+    fun exportPlaylistM3u(pl: Playlist): String {
+        val sb = StringBuilder()
+        sb.appendLine("#EXTM3U")
+        sb.appendLine("#PLAYLIST:${pl.name}")
+        for (t in pl.tracks) {
+            val dur = if (t.durationSeconds > 0) t.durationSeconds else -1
+            val label = if (t.uploader.isNotBlank()) "${t.uploader} - ${t.title}" else t.title
+            sb.appendLine("#EXTINF:$dur,$label")
+            sb.appendLine("https://www.youtube.com/watch?v=${t.id}")
+        }
+        return sb.toString()
+    }
+
     fun deletePlaylist(id: String) {
         val all = getPlaylists()
         all.removeAll { it.id == id }
