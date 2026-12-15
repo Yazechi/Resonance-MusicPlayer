@@ -3,12 +3,15 @@ package com.resonance.player
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -30,10 +33,14 @@ import kotlin.math.min
 /**
  * Full-screen mobile Now-Playing experience inspired by YouTube Music & Studio Hardware:
  * - Dynamic album-art ambient gradient backdrop with animated color morphing
- * - Segmented "Cover | Visualizer" top pill with 6-style beat-reactive VisualizerView
- * - Interactive slide-up & tap-to-open 3-tab sheet: UP NEXT | LYRICS | RELATED
+ * - Segmented "Song | Visualizer" top pill with 6-style beat-reactive VisualizerView
+ * - Precise, velocity-aware, axis-locked 1:1 finger-tracking gestures:
+ *     * Swipe UP anywhere on full player -> expands 3-tab sheet (UP NEXT | LYRICS | RELATED)
+ *     * Swipe DOWN on top mini-player, sheet header, or top of list -> collapses 3-tab sheet
+ *     * Swipe DOWN on full player -> dismisses player smoothly
+ *     * Swipe LEFT / RIGHT on artwork -> skip Next / Previous track
+ *     * Swipe LEFT / RIGHT inside 3-tab sheet -> seamless ViewPager2 switching
  * - Persistent Top Mini-Player (cover, title, play/pause, live compact visualizer, interactive slider)
- *   that slides up and stays docked above the 3-tab sheet!
  */
 class NowPlayingController(
     private val ctx: Context,
@@ -80,7 +87,7 @@ class NowPlayingController(
     private var cAmbient = Color.parseColor("#282522")
     private var cSheetBg = Color.parseColor("#1D1B19")
 
-    // Root container
+    // Root gesture-intercepting container
     lateinit var root: FrameLayout
         private set
 
@@ -94,6 +101,8 @@ class NowPlayingController(
     private lateinit var heroVisualizer: VisualizerView
     private val heroStyleBtns = mutableListOf<Pair<String, TextView>>()
     private lateinit var heroBeatBadge: TextView
+    private lateinit var pillsScroll: HorizontalScrollView
+    private lateinit var styleScroll: HorizontalScrollView
 
     private lateinit var mainTitle: TextView
     private lateinit var mainArtist: TextView
@@ -126,6 +135,7 @@ class NowPlayingController(
     private lateinit var topMiniTotTime: TextView
 
     private lateinit var sheetPanel: LinearLayout
+    private lateinit var sheetHeader: LinearLayout
     private val sheetTabLabels = mutableListOf<TextView>()
     private lateinit var sheetTabIndicator: View
     private lateinit var sheetPager: ViewPager2
@@ -136,6 +146,7 @@ class NowPlayingController(
     private var queueEmptyHint: TextView? = null
     private var queueAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
     private var queueTouchHelper: ItemTouchHelper? = null
+    private var isQueueDragging = false
 
     private var lyricsScroll: ScrollView? = null
     private var lyricsListCol: LinearLayout? = null
@@ -157,7 +168,209 @@ class NowPlayingController(
     private var currentSheetTab = 0 // 0=Up Next, 1=Lyrics, 2=Related
     private var isSeekingMain = false
     private var isSeekingMini = false
-    private var dragStartY = 0f
+
+    private enum class GestureMode { NONE, SHEET_OPEN_DRAG, SHEET_CLOSE_DRAG, PLAYER_DISMISS_DRAG, ART_SWIPE }
+
+    /**
+     * Precision directional touch interceptor with strict axis locking and 1:1 finger tracking.
+     * Prevents janky conflicts between horizontal ViewPager2 swipes, SeekBar scrubs,
+     * Queue drag-and-drop, and vertical sheet/player swipes.
+     */
+    private inner class PlayerGestureContainer(context: Context) : FrameLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var mode = GestureMode.NONE
+        private var velocityTracker: VelocityTracker? = null
+        private var startedInExcludedView = false
+        private var startedOnArtwork = false
+        private var startedOnSheetHeaderOrMini = false
+        private var startedInBottomDock = false
+        private var dockTabAtDown = 0
+
+        private fun isPointInside(view: View?, rawX: Float, rawY: Float): Boolean {
+            if (view == null || view.visibility != View.VISIBLE || !view.isShown) return false
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            val rect = Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+            return rect.contains(rawX.toInt(), rawY.toInt())
+        }
+
+        private fun canActiveTabScrollUp(): Boolean {
+            return when (currentSheetTab) {
+                0 -> queueRecycler?.canScrollVertically(-1) == true
+                1 -> lyricsScroll?.canScrollVertically(-1) == true
+                else -> relatedRecycler?.canScrollVertically(-1) == true
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    mode = GestureMode.NONE
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+
+                    // Never hijack SeekBars, horizontal pill scrollers, or active Queue drag
+                    startedInExcludedView = isQueueDragging ||
+                        isPointInside(mainSeek, ev.rawX, ev.rawY) ||
+                        isPointInside(topMiniSeek, ev.rawX, ev.rawY) ||
+                        (!isSheetExpanded && isPointInside(pillsScroll, ev.rawX, ev.rawY)) ||
+                        (!isSheetExpanded && showVisualizerInHero && isPointInside(styleScroll, ev.rawX, ev.rawY))
+
+                    startedOnArtwork = !isSheetExpanded && !showVisualizerInHero && isPointInside(heroCover, ev.rawX, ev.rawY)
+                    startedOnSheetHeaderOrMini = isSheetExpanded && (
+                        isPointInside(topMiniWrap, ev.rawX, ev.rawY) ||
+                            isPointInside(sheetHeader, ev.rawX, ev.rawY)
+                        )
+                    startedInBottomDock = !isSheetExpanded && isPointInside(collapsedSheetDock, ev.rawX, ev.rawY)
+                    if (startedInBottomDock) {
+                        val third = (width.coerceAtLeast(1)) / 3f
+                        dockTabAtDown = (ev.x / third).toInt().coerceIn(0, 2)
+                    }
+                    return false
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (startedInExcludedView || isQueueDragging) return false
+                    velocityTracker?.addMovement(ev)
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    val absDx = abs(dx)
+                    val absDy = abs(dy)
+
+                    if (mode == GestureMode.NONE) {
+                        // Strict vertical lock (must clearly be more vertical than horizontal!)
+                        if (absDy > touchSlop && absDy > absDx * 1.38f) {
+                            if (isSheetExpanded) {
+                                // Swipe DOWN to collapse sheet (from mini-player, sheet header, OR top of list!)
+                                if (dy > 0f && (startedOnSheetHeaderOrMini || !canActiveTabScrollUp())) {
+                                    mode = GestureMode.SHEET_CLOSE_DRAG
+                                    prepareSheetCloseDrag()
+                                    return true
+                                }
+                            } else {
+                                if (dy < 0f) {
+                                    // Swipe UP to expand 3-tab sheet
+                                    mode = GestureMode.SHEET_OPEN_DRAG
+                                    prepareSheetOpenDrag(if (startedInBottomDock) dockTabAtDown else currentSheetTab)
+                                    return true
+                                } else if (dy > 0f) {
+                                    // Swipe DOWN on full player to dismiss
+                                    mode = GestureMode.PLAYER_DISMISS_DRAG
+                                    return true
+                                }
+                            }
+                        } else if (startedOnArtwork && absDx > touchSlop && absDx > absDy * 1.38f) {
+                            // Swipe LEFT/RIGHT on album art to skip Next/Prev
+                            mode = GestureMode.ART_SWIPE
+                            return true
+                        }
+                    }
+                    return mode != GestureMode.NONE
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    mode = GestureMode.NONE
+                    return false
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (mode == GestureMode.NONE) return super.onTouchEvent(ev)
+            velocityTracker?.addMovement(ev)
+            val dx = ev.rawX - downX
+            val dy = ev.rawY - downY
+            val h = height.coerceAtLeast(1).toFloat()
+
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    when (mode) {
+                        GestureMode.SHEET_OPEN_DRAG -> {
+                            val progress = (-dy / (h * 0.55f)).coerceIn(0f, 1f)
+                            applySheetTransitionFraction(progress)
+                        }
+                        GestureMode.SHEET_CLOSE_DRAG -> {
+                            val progress = (1f - (dy / (h * 0.55f))).coerceIn(0f, 1f)
+                            applySheetTransitionFraction(progress)
+                        }
+                        GestureMode.PLAYER_DISMISS_DRAG -> {
+                            val clamped = max(0f, dy)
+                            root.translationY = clamped
+                            root.alpha = (1f - (clamped / (h * 0.85f))).coerceIn(0.35f, 1f)
+                        }
+                        GestureMode.ART_SWIPE -> {
+                            heroCover.translationX = dx * 0.65f
+                            heroCover.alpha = (1f - (abs(dx) / (width * 0.8f))).coerceIn(0.45f, 1f)
+                        }
+                        GestureMode.NONE -> {}
+                    }
+                    return true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val vx = velocityTracker?.xVelocity ?: 0f
+                    val vy = velocityTracker?.yVelocity ?: 0f
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+
+                    val finishedMode = mode
+                    mode = GestureMode.NONE
+
+                    when (finishedMode) {
+                        GestureMode.SHEET_OPEN_DRAG -> {
+                            val shouldOpen = (-dy > dp(64)) || (vy < -650f)
+                            if (shouldOpen) finishExpandSheet() else finishCollapseSheet()
+                        }
+                        GestureMode.SHEET_CLOSE_DRAG -> {
+                            val shouldClose = (dy > dp(72)) || (vy > 650f)
+                            if (shouldClose) finishCollapseSheet() else finishExpandSheet()
+                        }
+                        GestureMode.PLAYER_DISMISS_DRAG -> {
+                            val shouldDismiss = (dy > dp(96)) || (vy > 750f)
+                            if (shouldDismiss) {
+                                dismiss()
+                            } else {
+                                root.animate().translationY(0f).alpha(1f)
+                                    .setDuration(200L).setInterpolator(DecelerateInterpolator(2f)).start()
+                            }
+                        }
+                        GestureMode.ART_SWIPE -> {
+                            val threshold = dp(68).toFloat()
+                            if (dx < -threshold || vx < -700f) {
+                                heroCover.animate().translationX(-width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                    callbacks.onPlayNext()
+                                    heroCover.translationX = width * 0.25f
+                                    heroCover.animate().translationX(0f).alpha(1f).setDuration(200L)
+                                        .setInterpolator(DecelerateInterpolator(2f)).start()
+                                }.start()
+                            } else if (dx > threshold || vx > 700f) {
+                                heroCover.animate().translationX(width * 0.35f).alpha(0f).setDuration(130L).withEndAction {
+                                    callbacks.onPlayPrev()
+                                    heroCover.translationX = -width * 0.25f
+                                    heroCover.animate().translationX(0f).alpha(1f).setDuration(200L)
+                                        .setInterpolator(DecelerateInterpolator(2f)).start()
+                                }.start()
+                            } else {
+                                heroCover.animate().translationX(0f).alpha(1f).setDuration(180L)
+                                    .setInterpolator(DecelerateInterpolator(2f)).start()
+                            }
+                        }
+                        GestureMode.NONE -> {}
+                    }
+                    return true
+                }
+            }
+            return true
+        }
+    }
 
     fun build(): FrameLayout {
         isLight = store.isLightTheme
@@ -167,7 +380,7 @@ class NowPlayingController(
         cAmbient = if (isLight) Color.parseColor("#ECE8DF") else Color.parseColor("#282522")
         cSheetBg = if (isLight) Color.parseColor("#F7F5EF") else Color.parseColor("#1A1917")
 
-        root = FrameLayout(ctx).apply {
+        root = PlayerGestureContainer(ctx).apply {
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -187,7 +400,7 @@ class NowPlayingController(
             )
         }
 
-        // Top Bar: ⌄ | [Cover | Visualizer] | Studio | ⋮
+        // Top Bar: ⌄ | [Song | Visualizer] | ⋮
         val topBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -248,7 +461,6 @@ class NowPlayingController(
             }
         }
 
-        // Artwork Card
         heroArtworkWrap = FrameLayout(ctx).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -269,7 +481,7 @@ class NowPlayingController(
         heroArtworkWrap.addView(heroCover)
         heroSlot.addView(heroArtworkWrap)
 
-        // Full 6-Style Visualizer Card (toggled by top "Visualizer" pill)
+        // Full 6-Style Visualizer Card
         heroVizWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -301,7 +513,7 @@ class NowPlayingController(
         vizTopRow.addView(heroBeatBadge)
         heroVizWrap.addView(vizTopRow)
 
-        val styleScroll = HorizontalScrollView(ctx).apply {
+        styleScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
@@ -327,9 +539,7 @@ class NowPlayingController(
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(6)
                 }
-                setOnClickListener {
-                    selectVizStyle(k)
-                }
+                setOnClickListener { selectVizStyle(k) }
             }
             heroStyleBtns.add(k to b)
             styleRow.addView(b)
@@ -373,15 +583,14 @@ class NowPlayingController(
         metaCol.addView(mainArtist)
         playerSurface.addView(metaCol)
 
-        // Action Pills Row (Like | Audio Studio | Visualizer Style | Save) — matching YT Music screenshot!
-        val pillsScroll = HorizontalScrollView(ctx).apply {
+        // Action Pills Row
+        pillsScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
             setPadding(dp(24), dp(4), dp(24), dp(10))
         }
         val pillsRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 
-        // Like Pill
         val likePill = makeActionPill(MobileUiKit.Icon.HEART_OUTLINE, "Like") {
             callbacks.getCurrentTrack()?.let { tr ->
                 callbacks.onToggleFavorite(tr)
@@ -394,25 +603,18 @@ class NowPlayingController(
         pillLikeText = likePill.getChildAt(1) as TextView
         pillsRow.addView(likePill)
 
-        // Audio Studio Pill
         val studioPill = makeActionPill(MobileUiKit.Icon.STUDIO_SLIDERS, "Audio Studio") {
             callbacks.onOpenAudioStudio()
         }
         pillStudioText = studioPill.getChildAt(1) as TextView
         pillsRow.addView(studioPill)
 
-        // Visualizer Style Pill
         val vizPill = makeActionPill(MobileUiKit.Icon.VISUALIZER, store.vizStyle.uppercase()) {
-            if (!showVisualizerInHero) {
-                setHeroMode(true)
-            } else {
-                cycleVizStyle()
-            }
+            if (!showVisualizerInHero) setHeroMode(true) else cycleVizStyle()
         }
         pillVizText = vizPill.getChildAt(1) as TextView
         pillsRow.addView(vizPill)
 
-        // Save to Playlist Pill
         val savePill = makeActionPill(MobileUiKit.Icon.ADD_PLAYLIST, "Save") {
             callbacks.getCurrentTrack()?.let { callbacks.onOpenPlaylistPicker(it) }
         }
@@ -463,7 +665,7 @@ class NowPlayingController(
         scrubWrap.addView(timeRow)
         playerSurface.addView(scrubWrap)
 
-        // Transport Controls Row (Shuffle | Prev | Big Circular Play/Pause | Next | Repeat)
+        // Transport Controls Row
         val ctrlRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -518,18 +720,19 @@ class NowPlayingController(
         ctrlRow.addView(mainRepIcon)
         playerSurface.addView(ctrlRow)
 
-        // Collapsed Bottom 3-Tab Dock (UP NEXT | LYRICS | RELATED) — tap OR slide up!
+        // Collapsed Bottom 3-Tab Dock (tap OR swipe up smoothly via PlayerGestureContainer!)
         collapsedSheetDock = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = MobileUiKit.topRoundedDrawable(ctx, MobileUiKit.withAlpha(cSheetBg, 210), 20)
+            isClickable = true
+            background = MobileUiKit.topRoundedDrawable(ctx, MobileUiKit.withAlpha(cSheetBg, 215), 20)
             setPadding(dp(12), dp(8), dp(12), dp(16))
         }
         val handlePill = View(ctx).apply {
             background = GradientDrawable().apply {
-                setColor(MobileUiKit.withAlpha(cText, 70))
+                setColor(MobileUiKit.withAlpha(cText, 75))
                 cornerRadius = dp(3).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = dp(8)
             }
@@ -540,11 +743,10 @@ class NowPlayingController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val tabTitles = listOf("UP NEXT", "LYRICS", "RELATED")
-        tabTitles.forEachIndexed { idx, label ->
+        listOf("UP NEXT", "LYRICS", "RELATED").forEachIndexed { idx, label ->
             val tv = TextView(ctx).apply {
                 text = label
-                setTextColor(MobileUiKit.withAlpha(cText, 220))
+                setTextColor(MobileUiKit.withAlpha(cText, 225))
                 textSize = 12f
                 letterSpacing = 0.08f
                 setTypeface(null, Typeface.BOLD)
@@ -553,16 +755,14 @@ class NowPlayingController(
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { expandSheet(idx) }
             }
-            attachSwipeUpToExpand(tv, idx)
             bottomTabsRow.addView(tv)
         }
-        attachSwipeUpToExpand(collapsedSheetDock, 0)
         collapsedSheetDock.addView(bottomTabsRow)
         playerSurface.addView(collapsedSheetDock)
 
         root.addView(playerSurface)
 
-        // ── 2. EXPANDED SHEET LAYER (Persistent Top Mini-Player + Visualizer + Slider + 3-Tab ViewPager2) ─
+        // ── 2. EXPANDED SHEET LAYER ───────────────────────────────────────
         buildExpandedSheetLayer()
         root.addView(expandedLayer)
 
@@ -582,9 +782,10 @@ class NowPlayingController(
             )
         }
 
-        // Persistent Top Mini-Player (Cover + Title/Artist + Play/Pause + Live Visualizer + Interactive Slider!)
+        // Persistent Top Mini-Player (Cover + Title/Artist + Play/Pause + Live Visualizer + Interactive Slider)
         topMiniWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            isClickable = true
             setPadding(dp(14), dp(10), dp(14), dp(8))
         }
 
@@ -616,7 +817,7 @@ class NowPlayingController(
             ellipsize = TextUtils.TruncateAt.END
         }
         topMiniArtist = TextView(ctx).apply {
-            text = "Tap to return to player"
+            text = "Swipe down or tap to return"
             setTextColor(cSub)
             textSize = 12f
             maxLines = 1
@@ -639,20 +840,16 @@ class NowPlayingController(
         topRow.addView(miniNext)
         topMiniWrap.addView(topRow)
 
-        // Compact Persistent Live Beat Visualizer Strip right inside Top Mini-Player!
         topMiniVisualizer = VisualizerView(ctx).apply {
             style = store.vizStyle
             isLight = this@NowPlayingController.isLight
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply {
                 topMargin = dp(8)
             }
-            setOnClickListener {
-                cycleVizStyle()
-            }
+            setOnClickListener { cycleVizStyle() }
         }
         topMiniWrap.addView(topMiniVisualizer)
 
-        // Compact Persistent Interactive Slider Bar + timestamps right under Visualizer!
         val miniScrubRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -701,17 +898,17 @@ class NowPlayingController(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // Drag-down handle + 3-Tab Bar
-        val sheetHeader = LinearLayout(ctx).apply {
+        sheetHeader = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            isClickable = true
             setPadding(0, dp(8), 0, 0)
         }
         val dragPill = View(ctx).apply {
             background = GradientDrawable().apply {
-                setColor(MobileUiKit.withAlpha(cText, 65))
+                setColor(MobileUiKit.withAlpha(cText, 75))
                 cornerRadius = dp(3).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = dp(8)
             }
@@ -732,16 +929,13 @@ class NowPlayingController(
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(12), dp(8), dp(12))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener {
-                    sheetPager.setCurrentItem(idx, true)
-                }
+                setOnClickListener { sheetPager.setCurrentItem(idx, true) }
             }
             sheetTabLabels.add(tv)
             tabStrip.addView(tv)
         }
         sheetHeader.addView(tabStrip)
 
-        // Animated Underline Indicator Bar
         val indicatorTrack = FrameLayout(ctx).apply {
             setBackgroundColor(MobileUiKit.withAlpha(cText, 24))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
@@ -753,13 +947,8 @@ class NowPlayingController(
         }
         indicatorTrack.addView(sheetTabIndicator)
         sheetHeader.addView(indicatorTrack)
-
-        // Drag down anywhere on sheetHeader to collapse smoothly
-        attachSwipeDownToCollapse(sheetHeader)
-        attachSwipeDownToCollapse(topMiniWrap)
         sheetPanel.addView(sheetHeader)
 
-        // ViewPager2 for seamless swipe + tap between UP NEXT | LYRICS | RELATED
         sheetPager = ViewPager2(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             offscreenPageLimit = 2
@@ -803,7 +992,66 @@ class NowPlayingController(
         syncSheetTabColors()
     }
 
-    // ── Sheet Page 0: UP NEXT Queue (Drag ≡ to Reorder) ───────────────────
+    // ── Live 1:1 Sheet Transition Helpers ─────────────────────────────────
+    private fun prepareSheetOpenDrag(tabIndex: Int) {
+        currentSheetTab = tabIndex.coerceIn(0, 2)
+        sheetPager.setCurrentItem(currentSheetTab, false)
+        syncSheetTabColors()
+        refreshQueueList()
+        refreshLyricsView()
+        refreshRelatedView()
+        expandedLayer.visibility = View.VISIBLE
+        applySheetTransitionFraction(0f)
+    }
+
+    private fun prepareSheetCloseDrag() {
+        playerSurface.visibility = View.VISIBLE
+        applySheetTransitionFraction(1f)
+    }
+
+    private fun applySheetTransitionFraction(f: Float) {
+        val frac = f.coerceIn(0f, 1f)
+        val h = root.height.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
+        expandedLayer.alpha = frac
+        sheetPanel.translationY = (1f - frac) * h * 0.45f
+        topMiniWrap.translationY = -(1f - frac) * dp(24)
+        playerSurface.alpha = 1f - frac
+        val sc = 1f - frac * 0.04f
+        playerSurface.scaleX = sc
+        playerSurface.scaleY = sc
+    }
+
+    private fun finishExpandSheet() {
+        isSheetExpanded = true
+        expandedLayer.visibility = View.VISIBLE
+        playerSurface.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(200L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        expandedLayer.animate().alpha(1f).setDuration(200L).start()
+        topMiniWrap.animate().translationY(0f).setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        sheetPanel.animate().translationY(0f).setDuration(240L)
+            .setInterpolator(DecelerateInterpolator(2.2f)).start()
+    }
+
+    private fun finishCollapseSheet() {
+        isSheetExpanded = false
+        val h = root.height.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
+        playerSurface.visibility = View.VISIBLE
+        playerSurface.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        topMiniWrap.animate().translationY(-dp(24).toFloat()).setDuration(200L).start()
+        sheetPanel.animate().translationY(h * 0.42f).setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        expandedLayer.animate().alpha(0f).setDuration(200L).withEndAction {
+            if (!isSheetExpanded) {
+                expandedLayer.visibility = View.GONE
+                sheetPanel.translationY = 0f
+                topMiniWrap.translationY = 0f
+            }
+        }.start()
+    }
+
+    // ── Sheet Page 0: UP NEXT Queue ───────────────────────────────────────
     private fun buildUpNextPage(): View {
         val wrap = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val hdr = LinearLayout(ctx).apply {
@@ -886,6 +1134,7 @@ class NowPlayingController(
                 val grip = MobileUiKit.iconView(ctx, MobileUiKit.Icon.DRAG_HANDLE, 20, cSub, 8).apply {
                     setOnTouchListener { _, ev ->
                         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                            isQueueDragging = true
                             queueTouchHelper?.startDrag(holder)
                         }
                         true
@@ -960,11 +1209,13 @@ class NowPlayingController(
             override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
                 super.onSelectedChanged(viewHolder, actionState)
                 if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                    isQueueDragging = true
                     viewHolder?.itemView?.animate()?.scaleX(1.02f)?.scaleY(1.02f)?.alpha(0.92f)?.setDuration(120L)?.start()
                 }
             }
             override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
                 super.clearView(recyclerView, viewHolder)
+                isQueueDragging = false
                 viewHolder.itemView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120L).start()
                 refreshQueueList()
             }
@@ -980,7 +1231,7 @@ class NowPlayingController(
         return wrap
     }
 
-    // ── Sheet Page 1: LYRICS (Matching Reference Screenshot #5!) ──────────
+    // ── Sheet Page 1: LYRICS ──────────────────────────────────────────────
     private fun buildLyricsPage(): View {
         val frame = FrameLayout(ctx)
         val scroll = ScrollView(ctx).apply {
@@ -996,7 +1247,6 @@ class NowPlayingController(
         lyricsListCol = col
         frame.addView(scroll)
 
-        // Floating Bottom Pills (Search Lyrics + Source Badge — inspired by Screenshot #5)
         val floatBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -1168,12 +1418,13 @@ class NowPlayingController(
         isOpen = false
         root.animate()
             .alpha(0f)
-            .translationY(ctx.resources.displayMetrics.heightPixels * 0.16f)
+            .translationY(ctx.resources.displayMetrics.heightPixels * 0.22f)
             .setDuration(220L)
             .setInterpolator(DecelerateInterpolator(2f))
             .withEndAction {
                 root.visibility = View.GONE
                 root.translationY = 0f
+                root.alpha = 1f
                 callbacks.onDismissed()
             }
             .start()
@@ -1190,45 +1441,13 @@ class NowPlayingController(
     }
 
     fun expandSheet(tabIndex: Int) {
-        currentSheetTab = tabIndex.coerceIn(0, 2)
-        if (!isSheetExpanded) {
-            isSheetExpanded = true
-            expandedLayer.visibility = View.VISIBLE
-            expandedLayer.alpha = 0f
-            sheetPanel.translationY = ctx.resources.displayMetrics.heightPixels * 0.35f
-            topMiniWrap.translationY = -dp(24).toFloat()
-
-            playerSurface.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(220L).start()
-            expandedLayer.animate().alpha(1f).setDuration(220L).start()
-            topMiniWrap.animate().translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
-            sheetPanel.animate().translationY(0f).setDuration(280L).setInterpolator(DecelerateInterpolator(2.3f)).start()
-        }
-        sheetPager.setCurrentItem(currentSheetTab, false)
-        syncSheetTabColors()
-        refreshQueueList()
-        refreshLyricsView()
-        refreshRelatedView()
+        prepareSheetOpenDrag(tabIndex)
+        finishExpandSheet()
     }
 
     fun collapseSheet() {
         if (!isSheetExpanded) return
-        isSheetExpanded = false
-        playerSurface.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240L).start()
-        topMiniWrap.animate().translationY(-dp(20).toFloat()).setDuration(200L).start()
-        sheetPanel.animate()
-            .translationY(ctx.resources.displayMetrics.heightPixels * 0.32f)
-            .setDuration(220L)
-            .setInterpolator(DecelerateInterpolator(2f))
-            .start()
-        expandedLayer.animate()
-            .alpha(0f)
-            .setDuration(220L)
-            .withEndAction {
-                expandedLayer.visibility = View.GONE
-                sheetPanel.translationY = 0f
-                topMiniWrap.translationY = 0f
-            }
-            .start()
+        finishCollapseSheet()
     }
 
     fun syncMeta() {
@@ -1264,7 +1483,6 @@ class NowPlayingController(
         }
         pillVizText.text = store.vizStyle.replaceFirstChar { it.uppercase() }
 
-        // Shuffle & Repeat icons
         val shufOn = callbacks.isShuffleOn()
         mainShufIcon.setImageDrawable(
             MobileUiKit.VectorIconDrawable(MobileUiKit.Icon.SHUFFLE, if (shufOn) cAccent else cSub, dp(23))
@@ -1278,7 +1496,6 @@ class NowPlayingController(
             )
         )
 
-        // Load artwork & morph ambient background color
         ImageLoader.load(scope, tr?.thumbnail, heroCover) { ambient ->
             val target = if (isLight) MobileUiKit.blendColors(Color.parseColor("#F3F1EB"), ambient, 0.16f) else ambient
             applyAmbientBackground(target, animate = true)
@@ -1302,7 +1519,6 @@ class NowPlayingController(
                 heroVisualizer.updateFrame(frame, playing)
                 heroBeatBadge.setTextColor(if (playing && frame.beat > 0.36f) cAccent else cSub)
             } else if (playing) {
-                // Subtle beat-reactive breathing on the album cover
                 val pulse = 1f + frame.kick * 0.022f
                 heroCover.scaleX = heroCover.scaleX + (pulse - heroCover.scaleX) * 0.35f
                 heroCover.scaleY = heroCover.scaleY + (pulse - heroCover.scaleY) * 0.35f
@@ -1311,7 +1527,6 @@ class NowPlayingController(
                 heroCover.scaleY = 1f
             }
         } else {
-            // Live persistent compact visualizer inside Top Mini-Player!
             topMiniVisualizer.updateFrame(frame, playing)
         }
 
@@ -1372,7 +1587,7 @@ class NowPlayingController(
             return
         }
         lyricsSourcePill?.text = res.source
-        res.lines.forEachIndexed { idx, line ->
+        res.lines.forEach { line ->
             val tv = TextView(ctx).apply {
                 text = line.text
                 setTextColor(if (res.synced) MobileUiKit.withAlpha(cText, 125) else MobileUiKit.withAlpha(cText, 235))
@@ -1491,8 +1706,7 @@ class NowPlayingController(
 
     private fun syncSheetTabColors() {
         sheetTabLabels.forEachIndexed { idx, tv ->
-            val act = idx == currentSheetTab
-            tv.setTextColor(if (act) cText else cSub)
+            tv.setTextColor(if (idx == currentSheetTab) cText else cSub)
         }
     }
 
@@ -1534,44 +1748,6 @@ class NowPlayingController(
         }
     }
 
-    private fun attachSwipeUpToExpand(view: View, tabIdx: Int) {
-        view.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragStartY = ev.rawY
-                    false
-                }
-                MotionEvent.ACTION_UP -> {
-                    val dy = ev.rawY - dragStartY
-                    if (dy < -dp(32)) {
-                        expandSheet(tabIdx)
-                        true
-                    } else false
-                }
-                else -> false
-            }
-        }
-    }
-
-    private fun attachSwipeDownToCollapse(view: View) {
-        view.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragStartY = ev.rawY
-                    false
-                }
-                MotionEvent.ACTION_UP -> {
-                    val dy = ev.rawY - dragStartY
-                    if (dy > dp(42)) {
-                        collapseSheet()
-                        true
-                    } else false
-                }
-                else -> false
-            }
-        }
-    }
-
     private fun makeActionPill(
         icon: MobileUiKit.Icon,
         label: String,
@@ -1602,11 +1778,8 @@ class NowPlayingController(
     }
 
     private fun pillBgColor(): Int = MobileUiKit.withAlpha(cText, if (isLight) 18 else 26)
-
     private fun spaceWeight() = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
-
     private fun fmtTime(sec: Int): String {
         val s = max(0, sec)
         return "${s / 60}:${String.format("%02d", s % 60)}"
