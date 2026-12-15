@@ -58,18 +58,35 @@ data class AiChatMessage(
     val suggestions: List<AiSuggestion> = emptyList()
 )
 
+data class AlbumPalette(
+    val primary: Int,
+    val secondary: Int,
+    val glow: Int
+)
+
 data class VizFrame(
     val rms: Float = 0f,
+    val peak: Float = 0f,
     val rmsL: Float = 0f,
     val rmsR: Float = 0f,
+    val peakL: Float = 0f,
+    val peakR: Float = 0f,
+    val flux: Float = 0f,
+    val low: Float = 0f,
     val sub: Float = 0f,
     val bass: Float = 0f,
+    val lowMid: Float = 0f,
     val mid: Float = 0f,
+    val vocal: Float = 0f,
+    val highMid: Float = 0f,
     val treble: Float = 0f,
+    val hihat: Float = 0f,
     val kick: Float = 0f,
     val snare: Float = 0f,
     val beat: Float = 0f,
-    val bands: FloatArray = FloatArray(16)
+    val centroid: Float = 0f,
+    val bands: FloatArray = FloatArray(32),
+    val wave: FloatArray = FloatArray(64)
 )
 
 data class TopTrackStat(
