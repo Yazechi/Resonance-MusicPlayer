@@ -1,6 +1,6 @@
 package com.resonance.player
 
-import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -14,8 +14,9 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
-import android.widget.Button
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -27,10 +28,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.Player
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -42,26 +43,40 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var playJob: Job? = null
     private var lyricsJob: Job? = null
+    private var similarJob: Job? = null
+    private var homeMixJob: Job? = null
 
     // Playback state
     private val queue = mutableListOf<Track>()
     private var queueIndex = -1
     private var currentTrack: Track? = null
     private var currentStreamInfo: String = ""
+    private var retriedTrackId: String? = null
     private var shuffleOn = false
     private var repeatMode = 0 // 0=off, 1=queue, 2=one
     private var dsp = AudioDspSettings()
     private var currentLyrics: LyricsResult? = null
-    private var activeLyricIdx = -1
+    private var similarTracks = listOf<Track>()
+    private var loadingSimilar = false
 
-    // UI state
-    private var activeTab = "explore"
+    // Home discovery state
+    private var selectedMood: String? = null
+    private var homeMixTracks = listOf<Track>()
+    private var starterCarouselTracks = listOf<Track>()
+    private var loadingHomeMix = false
+
+    // Navigation & UI state
+    private var activeTab = "home" // home | library | insights | ai
+    private var librarySubTab = "favorites" // favorites | playlists
     private var insightsRange = "all"
     private var openPlaylistId: String? = null
+    private var searchOpen = false
     private var searchResults = listOf<Track>()
+    private var searchingNow = false
     private val chatHistory = mutableListOf<AiChatMessage>()
 
-    // Dynamic palette (Studio Hardware Dark / Light Archival)
+    // Palette
+    private var isLight = false
     private var cCanvas = 0
     private var cPanel = 0
     private var cElevated = 0
@@ -72,57 +87,55 @@ class MainActivity : AppCompatActivity() {
     private var cAccent = 0
     private var cGreen = 0
 
-    // Core UI containers
+    // Core Shell Views
     private lateinit var rootFrame: FrameLayout
     private lateinit var contentHolder: FrameLayout
-    private lateinit var searchInput: EditText
-    private lateinit var miniDock: LinearLayout
+    private lateinit var miniDockWrap: LinearLayout
+    private lateinit var miniProgressFill: View
+    private lateinit var miniProgressTrack: FrameLayout
     private lateinit var miniThumb: ImageView
     private lateinit var miniTitle: TextView
     private lateinit var miniArtist: TextView
-    private lateinit var miniPlayBtn: TextView
-    private lateinit var miniLikeBtn: TextView
-    private val tabButtons = mutableMapOf<String, TextView>()
+    private lateinit var miniPlayIcon: ImageView
+    private lateinit var miniLikeIcon: ImageView
+    private val navTabViews = mutableMapOf<String, Pair<ImageView, TextView>>()
 
-    // Stage Overlay
-    private var stageOverlay: LinearLayout? = null
-    private var stageVisualizer: VisualizerView? = null
-    private var stageCover: ImageView? = null
-    private var stageTitle: TextView? = null
-    private var stageArtist: TextView? = null
-    private var stageTelemetry: TextView? = null
-    private var stageCurTime: TextView? = null
-    private var stageTotTime: TextView? = null
-    private var stageSeek: SeekBar? = null
-    private var stagePlayBtn: TextView? = null
-    private var stageLikeBtn: TextView? = null
-    private var stageLyricsList: LinearLayout? = null
-    private var stageLyricsBadge: TextView? = null
-    private var stageBeatLed: TextView? = null
-    private var stageSeeking = false
+    // Search Overlay Views
+    private lateinit var searchOverlay: LinearLayout
+    private lateinit var searchEdit: EditText
+    private lateinit var searchBodyHolder: FrameLayout
+
+    // Fullscreen Now-Playing Controller
+    private lateinit var nowPlaying: NowPlayingController
 
     private val tickRunnable = object : Runnable {
         override fun run() {
             val svc = PlaybackService.instance
             val exo = svc?.getExoPlayer()
             val playing = exo?.isPlaying == true
-            val posMs = exo?.currentPosition ?: 0L
+            val posMs = max(0L, exo?.currentPosition ?: 0L)
             val durMs = max(0L, exo?.duration ?: 0L)
+            val frame = svc?.audioTap?.latestFrame ?: VizFrame()
 
-            if (stageOverlay?.visibility == View.VISIBLE) {
-                val frame = svc?.audioTap?.latestFrame ?: VizFrame()
-                stageVisualizer?.updateFrame(frame, playing)
-                stageBeatLed?.setTextColor(if (playing && frame.beat > 0.36f) cAccent else cSub)
-                if (!stageSeeking && durMs > 0L) {
-                    stageSeek?.max = (durMs / 1000L).toInt().coerceAtLeast(1)
-                    stageSeek?.progress = (posMs / 1000L).toInt()
-                    stageCurTime?.text = fmtTime((posMs / 1000L).toInt())
-                    stageTotTime?.text = fmtTime((durMs / 1000L).toInt())
+            // Mini-player play icon + thin live progress bar
+            miniPlayIcon.setImageDrawable(
+                MobileUiKit.VectorIconDrawable(
+                    if (playing) MobileUiKit.Icon.PAUSE else MobileUiKit.Icon.PLAY,
+                    cText,
+                    dp(22)
+                )
+            )
+            if (durMs > 0L && miniProgressTrack.width > 0) {
+                val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                val targetW = (miniProgressTrack.width * frac).toInt()
+                if (miniProgressFill.layoutParams.width != targetW) {
+                    miniProgressFill.layoutParams = FrameLayout.LayoutParams(targetW, dp(2))
                 }
-                stagePlayBtn?.text = if (playing) "❚❚" else "▶"
-                syncActiveLyric(posMs)
             }
-            miniPlayBtn.text = if (playing) "❚❚" else "▶"
+
+            if (::nowPlaying.isInitialized && nowPlaying.isOpen) {
+                nowPlaying.onTick(frame, playing, posMs, durMs)
+            }
             uiHandler.postDelayed(this, 33L)
         }
     }
@@ -135,8 +148,12 @@ class MainActivity : AppCompatActivity() {
         PlaybackService.onTrackCompleted = {
             runOnUiThread { onTrackFinished() }
         }
+        PlaybackService.onPlaybackError = { errMsg ->
+            runOnUiThread { handleExoPlaybackError(errMsg) }
+        }
 
         buildShell()
+        loadInitialHomeMix()
         uiHandler.post(tickRunnable)
     }
 
@@ -145,13 +162,22 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (stageOverlay?.visibility == View.VISIBLE) {
-            stageOverlay?.visibility = View.GONE
+        if (::nowPlaying.isInitialized && nowPlaying.handleBackPressed()) {
             return
         }
-        if (activeTab == "playlists" && openPlaylistId != null) {
+        if (searchOpen) {
+            closeSearchOverlay()
+            return
+        }
+        if (activeTab == "library" && openPlaylistId != null) {
             openPlaylistId = null
+            renderActiveTab()
+            return
+        }
+        if (activeTab != "home") {
+            activeTab = "home"
             renderActiveTab()
             return
         }
@@ -159,16 +185,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPalette() {
-        val light = store.isLightTheme
-        cCanvas = Color.parseColor(if (light) "#F3F1EB" else "#0D0E10")
-        cPanel = Color.parseColor(if (light) "#FAF9F5" else "#141518")
-        cElevated = Color.parseColor(if (light) "#FFFFFF" else "#1C1E22")
-        cInset = Color.parseColor(if (light) "#E8E5DC" else "#08090B")
-        cBorder = Color.parseColor(if (light) "#D6D2C7" else "#24262B")
-        cText = Color.parseColor(if (light) "#151618" else "#F1F2F4")
-        cSub = Color.parseColor(if (light) "#585A60" else "#8E939E")
-        cAccent = Color.parseColor(if (light) "#E04312" else "#FF4F17")
-        cGreen = Color.parseColor(if (light) "#16A34A" else "#22C55E")
+        isLight = store.isLightTheme
+        cCanvas = Color.parseColor(if (isLight) "#F4F2EC" else "#0A0B0D")
+        cPanel = Color.parseColor(if (isLight) "#FAF9F5" else "#121316")
+        cElevated = Color.parseColor(if (isLight) "#FFFFFF" else "#1A1C20")
+        cInset = Color.parseColor(if (isLight) "#EAE7DF" else "#16181C")
+        cBorder = Color.parseColor(if (isLight) "#DEDAD0" else "#23262C")
+        cText = Color.parseColor(if (isLight) "#141517" else "#F4F5F7")
+        cSub = Color.parseColor(if (isLight) "#5D6069" else "#9297A3")
+        cAccent = Color.parseColor(if (isLight) "#E04312" else "#FF4F17")
+        cGreen = Color.parseColor(if (isLight) "#16A34A" else "#22C55E")
         window.statusBarColor = cCanvas
         window.navigationBarColor = cPanel
     }
@@ -185,432 +211,873 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // ── Top Hardware Header ───────────────────────────────────────────
+        // ── Sleek Mobile App Bar (YouTube Music Style) ────────────────────
         val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cPanel)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(cCanvas)
+            setPadding(dp(16), dp(12), dp(12), dp(10))
         }
-        val brandTitle = TextView(this).apply {
-            text = "RESONANCE  ·  v1.0"
+        val logoBadge = FrameLayout(this).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, cAccent, Color.TRANSPARENT, 999)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            addView(
+                MobileUiKit.iconView(this@MainActivity, MobileUiKit.Icon.WAVEFORM, 18, Color.WHITE, 0).apply {
+                    layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+                }
+            )
+        }
+        val brandWordmark = TextView(this).apply {
+            text = "Resonance"
             setTextColor(cText)
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val apiKeyBtn = chipBtn(if (store.geminiApiKey.isNotBlank()) "KEY ●" else "API KEY", store.geminiApiKey.isNotBlank()) {
-            showApiKeyDialog()
-        }
-        val themeBtn = chipBtn(if (store.isLightTheme) "DARK" else "LIGHT", false) {
-            store.isLightTheme = !store.isLightTheme
-            buildShell()
-        }
-        brandRow.addView(brandTitle)
-        brandRow.addView(apiKeyBtn)
-        brandRow.addView(spaceX(6))
-        brandRow.addView(themeBtn)
-
-        val searchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = -0.02f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
             }
         }
-        searchInput = EditText(this).apply {
-            hint = "Search YouTube songs, artists, or URL..."
-            setHintTextColor(cSub)
-            setTextColor(cText)
-            textSize = 13.5f
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = boxDrawable(cInset, cBorder, 6)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    runSearch(text.toString())
-                    true
-                } else false
+        val searchIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.SEARCH, 22, cText, 9).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener { openSearchOverlay() }
+        }
+        val keyTint = if (store.geminiApiKey.isNotBlank()) cAccent else cSub
+        val keyIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.KEY, 20, keyTint, 9).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener { showApiKeySheet() }
+        }
+        val themeIconBtn = MobileUiKit.iconView(
+            this,
+            if (isLight) MobileUiKit.Icon.THEME_MOON else MobileUiKit.Icon.THEME_SUN,
+            20,
+            cText,
+            9
+        ).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener {
+                store.isLightTheme = !store.isLightTheme
+                buildShell()
             }
         }
-        val searchBtn = primaryBtn("GO") { runSearch(searchInput.text.toString()) }
-        searchRow.addView(searchInput)
-        searchRow.addView(spaceX(6))
-        searchRow.addView(searchBtn)
 
-        topBar.addView(brandRow)
-        topBar.addView(searchRow)
+        topBar.addView(logoBadge)
+        topBar.addView(brandWordmark)
+        topBar.addView(searchIconBtn)
+        topBar.addView(keyIconBtn)
+        topBar.addView(themeIconBtn)
 
-        // ── Scrollable Tab Content ────────────────────────────────────────
+        // ── Main Content Holder ───────────────────────────────────────────
         contentHolder = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // ── Persistent Bottom Mini-Player Dock ────────────────────────────
-        miniDock = LinearLayout(this).apply {
+        // ── Persistent Bottom Mini-Player Dock (with Live Progress Strip) ─
+        miniDockWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(cElevated)
+            visibility = if (currentTrack != null) View.VISIBLE else View.GONE
+        }
+        miniProgressTrack = FrameLayout(this).apply {
+            setBackgroundColor(MobileUiKit.withAlpha(cText, 24))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
+        }
+        miniProgressFill = View(this).apply {
+            setBackgroundColor(cAccent)
+            layoutParams = FrameLayout.LayoutParams(0, dp(2))
+        }
+        miniProgressTrack.addView(miniProgressFill)
+        miniDockWrap.addView(miniProgressTrack)
+
+        val miniRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(cElevated)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = boxDrawable(cElevated, cBorder, 0)
-            setOnClickListener { openStageOverlay() }
+            setPadding(dp(12), dp(8), dp(10), dp(8))
+            background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 0)
+            setOnClickListener { nowPlaying.open() }
         }
+        var miniDragY = 0f
+        miniRow.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { miniDragY = ev.rawY; false }
+                MotionEvent.ACTION_UP -> {
+                    if (ev.rawY - miniDragY < -dp(26)) {
+                        nowPlaying.open()
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
+
         miniThumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(cInset)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            MobileUiKit.applyRoundedOutline(this, 8)
         }
         val miniMeta = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(10)
+                marginStart = dp(12)
                 marginEnd = dp(8)
             }
         }
         miniTitle = TextView(this).apply {
             text = currentTrack?.title ?: "No Track Loaded"
             setTextColor(cText)
-            textSize = 13f
+            textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         miniArtist = TextView(this).apply {
-            text = currentTrack?.uploader ?: "Search or pick a song"
+            text = currentTrack?.uploader ?: ""
             setTextColor(cSub)
-            textSize = 11f
+            textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         miniMeta.addView(miniTitle)
         miniMeta.addView(miniArtist)
 
-        miniLikeBtn = TextView(this).apply {
-            text = if (currentTrack != null && store.isFavorite(currentTrack!!.id)) "♥" else "♡"
-            setTextColor(if (currentTrack != null && store.isFavorite(currentTrack!!.id)) cAccent else cSub)
-            textSize = 20f
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+        miniLikeIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.HEART_OUTLINE, 20, cSub, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
             setOnClickListener {
-                currentTrack?.let { tr ->
-                    val liked = store.toggleFavorite(tr)
-                    syncTrackMetaUI()
-                    toast(if (liked) "Saved to Favorites" else "Removed from Favorites")
-                    if (activeTab == "favorites") renderActiveTab()
-                }
+                currentTrack?.let { toggleFavoriteWithFeedback(it) }
             }
         }
-        miniPlayBtn = TextView(this).apply {
-            text = "▶"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            gravity = Gravity.CENTER
-            background = boxDrawable(cAccent, cAccent, 6)
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(34))
+        miniPlayIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.PLAY, 22, cText, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
             setOnClickListener { togglePlayPause() }
         }
-        val miniNextBtn = TextView(this).apply {
-            text = "⏭"
-            setTextColor(cText)
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(4), dp(4))
+        val miniNextIcon = MobileUiKit.iconView(this, MobileUiKit.Icon.NEXT, 20, cText, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
             setOnClickListener { playNext() }
         }
-        miniDock.addView(miniThumb)
-        miniDock.addView(miniMeta)
-        miniDock.addView(miniLikeBtn)
-        miniDock.addView(miniPlayBtn)
-        miniDock.addView(miniNextBtn)
+        miniRow.addView(miniThumb)
+        miniRow.addView(miniMeta)
+        miniRow.addView(miniLikeIcon)
+        miniRow.addView(miniPlayIcon)
+        miniRow.addView(miniNextIcon)
+        miniDockWrap.addView(miniRow)
 
-        // ── Bottom 5-Tab Hardware Nav ─────────────────────────────────────
+        // ── Clean 4-Tab Mobile Bottom Navigation ──────────────────────────
         val bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(cPanel)
-            setPadding(dp(4), dp(6), dp(4), dp(8))
+            setPadding(dp(6), dp(6), dp(6), dp(10))
         }
-        tabButtons.clear()
-        val tabs = listOf(
-            "explore" to "Explore",
-            "favorites" to "Likes",
-            "playlists" to "Lists",
-            "insights" to "Insights",
-            "ai" to "AI"
+        navTabViews.clear()
+        val navDefs = listOf(
+            Triple("home", "Home", MobileUiKit.Icon.HOME),
+            Triple("library", "Library", MobileUiKit.Icon.LIBRARY),
+            Triple("insights", "Insights", MobileUiKit.Icon.INSIGHTS),
+            Triple("ai", "AI", MobileUiKit.Icon.AI)
         )
-        for ((key, label) in tabs) {
-            val btn = TextView(this).apply {
-                text = label.uppercase()
-                textSize = 10.5f
-                typeface = Typeface.MONOSPACE
+        for ((key, label, icon) in navDefs) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 12)
                 setOnClickListener {
-                    activeTab = key
-                    renderActiveTab()
+                    if (activeTab != key) {
+                        activeTab = key
+                        renderActiveTab(animate = true)
+                    }
                 }
             }
-            tabButtons[key] = btn
-            bottomNav.addView(btn)
+            val iv = MobileUiKit.iconView(this, icon, 22, cSub, 2)
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            }
+            item.addView(iv)
+            item.addView(tv)
+            navTabViews[key] = iv to tv
+            bottomNav.addView(item)
         }
 
         mainCol.addView(topBar)
-        mainCol.addView(divider())
         mainCol.addView(contentHolder)
-        mainCol.addView(divider())
-        mainCol.addView(miniDock)
+        mainCol.addView(miniDockWrap)
         mainCol.addView(divider())
         mainCol.addView(bottomNav)
 
         rootFrame.addView(mainCol)
-        buildStageOverlay()
-        setContentView(rootFrame)
+        buildSearchOverlay()
+        rootFrame.addView(searchOverlay)
 
+        // Build Fullscreen Now-Playing Controller
+        nowPlaying = NowPlayingController(this, lifecycleScope, store, createNowPlayingCallbacks())
+        rootFrame.addView(nowPlaying.build())
+
+        setContentView(rootFrame)
         syncTrackMetaUI()
-        renderActiveTab()
+        renderActiveTab(animate = false)
     }
 
-    // ── Tab Renderer ──────────────────────────────────────────────────────
-    private fun renderActiveTab() {
-        for ((k, btn) in tabButtons) {
+    private fun createNowPlayingCallbacks() = object : NowPlayingController.Callbacks {
+        override fun getQueue(): MutableList<Track> = queue
+        override fun getQueueIndex(): Int = queueIndex
+        override fun getCurrentTrack(): Track? = currentTrack
+        override fun getStreamInfo(): String = currentStreamInfo
+        override fun isShuffleOn(): Boolean = shuffleOn
+        override fun getRepeatMode(): Int = repeatMode
+        override fun getDspSettings(): AudioDspSettings = dsp
+        override fun getLyrics(): LyricsResult? = currentLyrics
+        override fun getSimilarTracks(): List<Track> = similarTracks
+        override fun isLoadingSimilar(): Boolean = loadingSimilar
+        override fun onTogglePlayPause() = togglePlayPause()
+        override fun onPlayNext() = playNext()
+        override fun onPlayPrev() = playPrev()
+        override fun onToggleShuffle() {
+            shuffleOn = !shuffleOn
+            nowPlaying.syncMeta()
+            toast("Shuffle ${if (shuffleOn) "ON" else "OFF"}")
+        }
+        override fun onCycleRepeat() {
+            repeatMode = (repeatMode + 1) % 3
+            nowPlaying.syncMeta()
+            val lbl = when (repeatMode) { 1 -> "Repeat Queue"; 2 -> "Repeat One"; else -> "Repeat Off" }
+            toast(lbl)
+        }
+        override fun onToggleFavorite(track: Track) = toggleFavoriteWithFeedback(track)
+        override fun onSeekTo(posMs: Long) {
+            PlaybackService.instance?.getExoPlayer()?.seekTo(posMs)
+        }
+        override fun onOpenAudioStudio() = showAudioStudioSheet()
+        override fun onOpenTrackMenu(track: Track, onRemove: (() -> Unit)?) {
+            showTrackActionSheet(track, onRemove)
+        }
+        override fun onOpenPlaylistPicker(track: Track) = showPlaylistPickerSheet(track)
+        override fun onOpenManualLyrics() = showManualLyricsSheet()
+        override fun onPlayTrackFromQueue(index: Int) {
+            if (index in queue.indices) {
+                queueIndex = index
+                playTrack(queue[index], keepQueue = true)
+            }
+        }
+        override fun onReorderQueue(from: Int, to: Int) {
+            if (from in queue.indices && to in queue.indices && from != to) {
+                val cur = queue.getOrNull(queueIndex)
+                val moved = queue.removeAt(from)
+                queue.add(to, moved)
+                if (cur != null) queueIndex = queue.indexOf(cur)
+            }
+        }
+        override fun onRemoveFromQueue(index: Int) {
+            if (index in queue.indices) {
+                queue.removeAt(index)
+                if (index < queueIndex) queueIndex--
+                else if (queueIndex >= queue.size) queueIndex = queue.lastIndex
+            }
+        }
+        override fun onClearQueue() {
+            queue.clear()
+            queueIndex = -1
+            toast("Queue cleared")
+        }
+        override fun onPlaySimilarTrack(track: Track) {
+            playTrack(track)
+        }
+        override fun onPlaySimilarRadio() {
+            if (similarTracks.isNotEmpty()) {
+                playList(similarTracks, 0)
+                toast("Playing similar mix")
+            }
+        }
+        override fun onDismissed() {
+            syncTrackMetaUI()
+        }
+    }
+
+    // ── Tab Router ────────────────────────────────────────────────────────
+    private fun renderActiveTab(animate: Boolean = false) {
+        val navIcons = mapOf(
+            "home" to MobileUiKit.Icon.HOME,
+            "library" to MobileUiKit.Icon.LIBRARY,
+            "insights" to MobileUiKit.Icon.INSIGHTS,
+            "ai" to MobileUiKit.Icon.AI
+        )
+        for ((k, pair) in navTabViews) {
             val act = k == activeTab
-            btn.setTextColor(if (act) cAccent else cSub)
-            btn.setTypeface(Typeface.MONOSPACE, if (act) Typeface.BOLD else Typeface.NORMAL)
+            val color = if (act) cText else cSub
+            pair.first.setImageDrawable(MobileUiKit.VectorIconDrawable(navIcons[k]!!, if (act) cAccent else cSub, dp(22)))
+            pair.second.setTextColor(color)
+            pair.second.setTypeface(null, if (act) Typeface.BOLD else Typeface.NORMAL)
+        }
+
+        val view = when (activeTab) {
+            "home" -> buildHomeView()
+            "library" -> buildLibraryView()
+            "insights" -> buildInsightsView()
+            else -> buildAiView()
         }
         contentHolder.removeAllViews()
-        when (activeTab) {
-            "explore" -> renderExploreView()
-            "favorites" -> renderFavoritesView()
-            "playlists" -> renderPlaylistsView()
-            "insights" -> renderInsightsView()
-            "ai" -> renderAiView()
+        contentHolder.addView(view)
+        if (animate) {
+            view.alpha = 0f
+            view.translationY = dp(8).toFloat()
+            view.animate().alpha(1f).translationY(0f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
         }
     }
 
-    private fun renderExploreView() {
-        val list = if (searchResults.isNotEmpty()) searchResults else store.getHistory().map {
-            Track(it.id, it.title, it.uploader, "", it.durationSeconds, it.thumbnail)
-        }.distinctBy { it.id }
-
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val hdr = TextView(this).apply {
-            text = if (searchResults.isNotEmpty()) "SEARCH RESULTS (${searchResults.size})" else "RECENTLY PLAYED"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            setPadding(dp(14), dp(12), dp(14), dp(6))
+    // ── HOME SCREEN (Mood Pills + 3x3 3-Page Carousel + Quick Mixes) ──────
+    private fun buildHomeView(): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(24))
         }
-        wrap.addView(hdr)
-        if (list.isEmpty()) {
-            wrap.addView(emptyHint("Search YouTube above to stream audio directly on your phone."))
-        } else {
-            val rv = buildTrackRecycler(list, allowReorder = false)
-            wrap.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        contentHolder.addView(wrap)
-    }
 
-    private fun renderFavoritesView() {
-        val favs = store.getFavorites()
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val row = LinearLayout(this).apply {
+        // 1. Horizontal Mood Filter Chips (just like YT Music reference!)
+        val moodScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(16), dp(4), dp(16), dp(14))
+        }
+        val moodRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val moods = listOf(
+            "Relax" to "chill lo-fi relaxing music",
+            "Focus" to "instrumental focus study music",
+            "Energize" to "upbeat electronic edm hits",
+            "Late Night" to "late night aesthetic synthwave r&b",
+            "Anime & OST" to "japanese anime ost jpop yorushika",
+            "Workout" to "high energy workout phonk electronic"
+        )
+        for ((label, query) in moods) {
+            val act = selectedMood == label
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(null, if (act) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (act) (if (isLight) Color.WHITE else Color.parseColor("#0D0E10")) else cText)
+                background = MobileUiKit.pillDrawable(
+                    this@MainActivity,
+                    if (act) cText else MobileUiKit.withAlpha(cText, if (isLight) 14 else 22),
+                    MobileUiKit.withAlpha(cText, if (act) 0 else 28),
+                    10
+                )
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+                MobileUiKit.attachPressScale(this, 0.94f)
+                setOnClickListener {
+                    if (selectedMood == label) {
+                        selectedMood = null
+                        loadInitialHomeMix()
+                    } else {
+                        selectedMood = label
+                        loadMoodMix(label, query)
+                    }
+                    renderActiveTab(animate = false)
+                }
+            }
+            moodRow.addView(chip)
+        }
+        moodScroll.addView(moodRow)
+        col.addView(moodScroll)
+
+        // 2. 3x3 Swipeable Recently Played Carousel (Up to 3 Pages = 27 Strictly Unique Songs!)
+        val recentUnique = store.getUniqueRecentTracks(27)
+        val hasRecent = recentUnique.isNotEmpty()
+        val carouselSource = if (hasRecent) recentUnique else starterCarouselTracks
+
+        val sectionHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(6))
+            setPadding(dp(16), dp(2), dp(16), dp(10))
         }
-        row.addView(TextView(this).apply {
-            text = "FAVORITES (${favs.size})"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
+        sectionHdr.addView(TextView(this).apply {
+            text = if (hasRecent) "Listen again" else "Quick picks"
+            setTextColor(cText)
+            textSize = 21f
+            setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        if (favs.isNotEmpty()) {
-            row.addView(primaryBtn("PLAY ALL") { playList(favs, 0) })
+        if (hasRecent) {
+            sectionHdr.addView(TextView(this).apply {
+                text = "${recentUnique.size} played"
+                setTextColor(cSub)
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+            })
         }
-        wrap.addView(row)
-        if (favs.isEmpty()) {
-            wrap.addView(emptyHint("Tap ♡ on any track to save it to Favorites."))
+        col.addView(sectionHdr)
+
+        if (carouselSource.isEmpty()) {
+            val loadingCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+                setPadding(dp(20), dp(36), dp(20), dp(36))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(16)
+                    rightMargin = dp(16)
+                    bottomMargin = dp(16)
+                }
+            }
+            loadingCard.addView(TextView(this).apply {
+                text = if (loadingHomeMix) "Loading your music wall..." else "Search or play songs to build your 3×3 Listen Again wall"
+                setTextColor(cSub)
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+            })
+            if (!loadingHomeMix) {
+                loadingCard.addView(TextView(this).apply {
+                    text = "Search YouTube"
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    background = MobileUiKit.pillDrawable(this@MainActivity, cAccent, Color.TRANSPARENT, 999)
+                    setPadding(dp(18), dp(9), dp(18), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(12)
+                    }
+                    setOnClickListener { openSearchOverlay() }
+                })
+            }
+            col.addView(loadingCard)
         } else {
-            wrap.addView(buildTrackRecycler(favs, allowReorder = false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            // Chunk strictly unique tracks into up to 3 pages of 9 (3x3 grid per page — zero duplicates!)
+            val pages = carouselSource.chunked(9).take(3)
+            val screenW = resources.displayMetrics.widthPixels
+            val gapPx = dp(8)
+            val sidePad = dp(16)
+            val cellSize = ((screenW - sidePad * 2 - gapPx * 2) / 3).coerceAtLeast(dp(92))
+            val rowsNeeded = min(3, ((pages.first().size + 2) / 3).coerceAtLeast(1))
+            val pagerHeight = rowsNeeded * cellSize + max(0, rowsNeeded - 1) * gapPx + dp(6)
+
+            val dotsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, dp(14))
+            }
+            val dotViews = mutableListOf<View>()
+            fun updateDots(activeIdx: Int) {
+                dotViews.forEachIndexed { idx, v ->
+                    val act = idx == activeIdx
+                    v.layoutParams = LinearLayout.LayoutParams(if (act) dp(18) else dp(7), dp(7)).apply {
+                        marginStart = dp(3)
+                        marginEnd = dp(3)
+                    }
+                    v.background = GradientDrawable().apply {
+                        setColor(if (act) cText else MobileUiKit.withAlpha(cText, 65))
+                        cornerRadius = dp(4).toFloat()
+                    }
+                }
+            }
+            if (pages.size > 1) {
+                for (i in pages.indices) {
+                    val dot = View(this)
+                    dotViews.add(dot)
+                    dotsRow.addView(dot)
+                }
+                updateDots(0)
+            }
+
+            val pager = ViewPager2(this).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, pagerHeight)
+                offscreenPageLimit = 2
+                adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                    override fun getItemCount(): Int = pages.size
+                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                        val pageWrap = LinearLayout(parent.context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(sidePad, 0, sidePad, 0)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                        return object : RecyclerView.ViewHolder(pageWrap) {}
+                    }
+
+                    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, pageIdx: Int) {
+                        val pageWrap = holder.itemView as LinearLayout
+                        pageWrap.removeAllViews()
+                        val pageTracks = pages[pageIdx]
+                        for (r in 0 until 3) {
+                            val rowStart = r * 3
+                            if (rowStart >= pageTracks.size) break
+                            val rowLayout = LinearLayout(this@MainActivity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    cellSize
+                                ).apply {
+                                    if (r > 0) topMargin = gapPx
+                                }
+                            }
+                            for (c in 0 until 3) {
+                                val idx = rowStart + c
+                                val cell = if (idx < pageTracks.size) {
+                                    buildSquareGridCard(pageTracks[idx], cellSize)
+                                } else {
+                                    View(this@MainActivity).apply {
+                                        layoutParams = LinearLayout.LayoutParams(0, cellSize, 1f)
+                                    }
+                                }
+                                val lp = LinearLayout.LayoutParams(0, cellSize, 1f).apply {
+                                    if (c > 0) marginStart = gapPx
+                                }
+                                cell.layoutParams = lp
+                                rowLayout.addView(cell)
+                            }
+                            pageWrap.addView(rowLayout)
+                        }
+                    }
+                }
+                registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                    override fun onPageSelected(position: Int) {
+                        if (pages.size > 1) updateDots(position)
+                    }
+                })
+            }
+
+            col.addView(pager)
+            if (pages.size > 1) col.addView(dotsRow) else col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(12)) })
         }
-        contentHolder.addView(wrap)
+
+        // 3. "Quick mixes" Section (matching YT Music "Mix lagu" + "Play all"!)
+        val mixHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(10))
+        }
+        mixHdr.addView(TextView(this).apply {
+            text = selectedMood?.let { "$it mix" } ?: "Song mixes"
+            setTextColor(cText)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (homeMixTracks.isNotEmpty()) {
+            mixHdr.addView(TextView(this).apply {
+                text = "Play all"
+                setTextColor(cText)
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT, cBorder, 999)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                MobileUiKit.attachPressScale(this, 0.94f)
+                setOnClickListener { playList(homeMixTracks, 0) }
+            })
+        }
+        col.addView(mixHdr)
+
+        if (loadingHomeMix && homeMixTracks.isEmpty()) {
+            col.addView(emptyHint("Curating song mixes..."))
+        } else if (homeMixTracks.isEmpty()) {
+            col.addView(emptyHint("Tap a mood pill above or search a song to generate mixes."))
+        } else {
+            for (tr in homeMixTracks.take(12)) {
+                col.addView(buildStandardTrackRow(tr, isActive = currentTrack?.id == tr.id, onRemove = null))
+            }
+        }
+
+        scroll.addView(col)
+        return scroll
     }
 
-    private fun renderPlaylistsView() {
-        val openId = openPlaylistId
-        if (openId != null) {
-            val pl = store.getPlaylists().find { it.id == openId }
-            if (pl == null) {
-                openPlaylistId = null
-                renderPlaylistsView()
-                return
+    private fun buildSquareGridCard(track: Track, cellSize: Int): FrameLayout {
+        return FrameLayout(this).apply {
+            setBackgroundColor(cInset)
+            MobileUiKit.applyRoundedOutline(this, 10)
+            MobileUiKit.attachPressScale(this, 0.94f)
+
+            val img = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             }
-            val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val top = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(8))
+            ImageLoader.load(lifecycleScope, track.thumbnail, img)
+            addView(img)
+
+            // Bottom readability gradient scrim
+            val scrim = View(this@MainActivity).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(Color.TRANSPARENT, Color.argb(65, 0, 0, 0), Color.argb(215, 0, 0, 0))
+                )
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (cellSize * 0.56f).toInt(),
+                    Gravity.BOTTOM
+                )
             }
-            top.addView(chipBtn("← BACK", false) { openPlaylistId = null; renderActiveTab() })
-            top.addView(TextView(this).apply {
-                text = "  ${pl.name} (${pl.tracks.size})"
-                setTextColor(cText)
-                textSize = 14f
+            addView(scrim)
+
+            // Playing indicator badge if active
+            if (currentTrack?.id == track.id) {
+                val badge = View(this@MainActivity).apply {
+                    background = GradientDrawable().apply {
+                        setColor(cAccent)
+                        cornerRadius = dp(4).toFloat()
+                    }
+                    layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END).apply {
+                        topMargin = dp(7)
+                        marginEnd = dp(7)
+                    }
+                }
+                addView(badge)
+            }
+
+            // Crisp title at bottom of card
+            val lbl = TextView(this@MainActivity).apply {
+                text = track.title
+                setTextColor(Color.WHITE)
+                textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            if (pl.tracks.isNotEmpty()) {
-                top.addView(primaryBtn("PLAY") { playList(pl.tracks, 0) })
-            }
-            wrap.addView(top)
-            wrap.addView(TextView(this).apply {
-                text = "DRAG HANDLE ≡ TO REORDER TRACKS"
-                setTextColor(cSub)
-                textSize = 9.5f
-                typeface = Typeface.MONOSPACE
-                setPadding(dp(14), 0, dp(14), dp(6))
-            })
-            if (pl.tracks.isEmpty()) {
-                wrap.addView(emptyHint("Playlist is empty. Tap + on any track to add it."))
-            } else {
-                val rv = buildTrackRecycler(
-                    pl.tracks,
-                    allowReorder = true,
-                    onReorder = { from, to -> store.reorderPlaylistTrack(pl.id, from, to) },
-                    onRemove = { tr ->
-                        store.removeTrackFromPlaylist(pl.id, tr.id)
-                        renderActiveTab()
-                    }
+                setPadding(dp(7), dp(4), dp(7), dp(7))
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
                 )
-                wrap.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
-            contentHolder.addView(wrap)
-            return
+            addView(lbl)
+
+            setOnClickListener { playTrack(track) }
+            setOnLongClickListener {
+                showTrackActionSheet(track, null)
+                true
+            }
+        }
+    }
+
+    // ── LIBRARY TAB (Segmented Favorites + Playlists with Drag Reorder) ───
+    private fun buildLibraryView(): View {
+        val openId = openPlaylistId
+        if (openId != null) {
+            val pl = store.getPlaylists().find { it.id == openId }
+            if (pl != null) return buildPlaylistDetailView(pl)
+            openPlaylistId = null
         }
 
-        val playlists = store.getPlaylists()
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(16))
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // Segmented switch: Favorites | Playlists
+        val segRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(10))
         }
+        val favs = store.getFavorites()
+        val playlists = store.getPlaylists()
+
+        segRow.addView(pillTabButton("Favorites (${favs.size})", librarySubTab == "favorites") {
+            librarySubTab = "favorites"
+            renderActiveTab()
+        })
+        segRow.addView(spaceX(8))
+        segRow.addView(pillTabButton("Playlists (${playlists.size})", librarySubTab == "playlists") {
+            librarySubTab = "playlists"
+            renderActiveTab()
+        })
+        segRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        if (librarySubTab == "favorites" && favs.isNotEmpty()) {
+            segRow.addView(accentPill("Play all") { playList(favs, 0) })
+        } else if (librarySubTab == "playlists") {
+            segRow.addView(accentPill("+ New") { showCreatePlaylistSheet() })
+        }
+        wrap.addView(segRow)
+
+        if (librarySubTab == "favorites") {
+            if (favs.isEmpty()) {
+                wrap.addView(emptyHint("Tap the heart on any song to save it to Favorites."))
+            } else {
+                val rv = buildTrackRecycler(favs, allowReorder = false)
+                wrap.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            }
+        } else {
+            val scroll = ScrollView(this)
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(4), dp(16), dp(20))
+            }
+            if (playlists.isEmpty()) {
+                col.addView(emptyHint("No playlists yet. Tap + New to create your first playlist."))
+            } else {
+                for (pl in playlists) {
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(10)
+                        }
+                        MobileUiKit.attachPressScale(this, 0.98f)
+                        setOnClickListener { openPlaylistId = pl.id; renderActiveTab(animate = true) }
+                    }
+                    val cover = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(cInset)
+                        layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
+                        MobileUiKit.applyRoundedOutline(this, 10)
+                    }
+                    ImageLoader.load(lifecycleScope, pl.tracks.firstOrNull()?.thumbnail, cover)
+                    card.addView(cover)
+
+                    val info = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = dp(12)
+                            marginEnd = dp(8)
+                        }
+                    }
+                    info.addView(TextView(this).apply {
+                        text = pl.name
+                        setTextColor(cText)
+                        textSize = 15.5f
+                        setTypeface(null, Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    info.addView(TextView(this).apply {
+                        text = "${pl.tracks.size} ${if (pl.tracks.size == 1) "song" else "songs"}"
+                        setTextColor(cSub)
+                        textSize = 12.5f
+                    })
+                    card.addView(info)
+
+                    if (pl.tracks.isNotEmpty()) {
+                        val playBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.PLAY, 20, Color.WHITE, 9).apply {
+                            background = MobileUiKit.pillDrawable(this@MainActivity, cAccent, Color.TRANSPARENT, 999)
+                            setOnClickListener { playList(pl.tracks, 0) }
+                        }
+                        card.addView(playBtn)
+                        card.addView(spaceX(6))
+                    }
+                    val delBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.REMOVE, 19, cSub, 8).apply {
+                        background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+                        setOnClickListener {
+                            store.deletePlaylist(pl.id)
+                            renderActiveTab()
+                        }
+                    }
+                    card.addView(delBtn)
+                    col.addView(card)
+                }
+            }
+            scroll.addView(col)
+            wrap.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        return wrap
+    }
+
+    private fun buildPlaylistDetailView(pl: Playlist): View {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(16), dp(8))
         }
-        hdr.addView(TextView(this).apply {
-            text = "PLAYLISTS (${playlists.size})"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        hdr.addView(MobileUiKit.iconView(this, MobileUiKit.Icon.BACK, 22, cText, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener { openPlaylistId = null; renderActiveTab(animate = true) }
         })
-        hdr.addView(primaryBtn("+ NEW") { showCreatePlaylistDialog() })
-        col.addView(hdr)
-
-        if (playlists.isEmpty()) {
-            col.addView(emptyHint("Create your first playlist above."))
-        } else {
-            for (pl in playlists) {
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = boxDrawable(cPanel, cBorder, 8)
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(8)
-                    }
-                    setOnClickListener { openPlaylistId = pl.id; renderActiveTab() }
-                }
-                val info = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                info.addView(TextView(this).apply {
-                    text = pl.name
-                    setTextColor(cText)
-                    textSize = 14.5f
-                    setTypeface(null, Typeface.BOLD)
-                })
-                info.addView(TextView(this).apply {
-                    text = "${pl.tracks.size} TRACKS"
-                    setTextColor(cSub)
-                    textSize = 10.5f
-                    typeface = Typeface.MONOSPACE
-                })
-                card.addView(info)
-                card.addView(chipBtn("PLAY", true) { if (pl.tracks.isNotEmpty()) playList(pl.tracks, 0) })
-                card.addView(spaceX(6))
-                card.addView(chipBtn("DEL", false) {
-                    store.deletePlaylist(pl.id)
-                    renderActiveTab()
-                })
-                col.addView(card)
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
             }
         }
-        scroll.addView(col)
-        contentHolder.addView(scroll)
+        titleCol.addView(TextView(this).apply {
+            text = pl.name
+            setTextColor(cText)
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "${pl.tracks.size} songs · Drag handle to reorder"
+            setTextColor(cSub)
+            textSize = 12f
+        })
+        hdr.addView(titleCol)
+        if (pl.tracks.isNotEmpty()) {
+            hdr.addView(accentPill("Play") { playList(pl.tracks, 0) })
+        }
+        wrap.addView(hdr)
+
+        if (pl.tracks.isEmpty()) {
+            wrap.addView(emptyHint("Playlist is empty. Tap ⋮ on any track to add it here."))
+        } else {
+            val rv = buildTrackRecycler(
+                pl.tracks,
+                allowReorder = true,
+                onReorder = { from, to -> store.reorderPlaylistTrack(pl.id, from, to) },
+                onRemove = { tr ->
+                    store.removeTrackFromPlaylist(pl.id, tr.id)
+                    renderActiveTab()
+                }
+            )
+            wrap.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        return wrap
     }
 
-    private fun renderInsightsView() {
+    // ── INSIGHTS TAB (Live 7D / 30D / All Analytics) ──────────────────────
+    private fun buildInsightsView(): View {
         val ins = store.computeInsights(insightsRange)
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(18))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
 
-        // Timeframe + Play Top Mix bar
-        val topBar = LinearLayout(this).apply {
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        for ((rKey, rLbl) in listOf("7d" to "7D", "30d" to "30D", "all" to "ALL")) {
-            topBar.addView(chipBtn(rLbl, insightsRange == rKey) {
+        for ((rKey, rLbl) in listOf("7d" to "7 Days", "30d" to "30 Days", "all" to "All Time")) {
+            topRow.addView(pillTabButton(rLbl, insightsRange == rKey) {
                 insightsRange = rKey
                 renderActiveTab()
             })
-            topBar.addView(spaceX(4))
+            topRow.addView(spaceX(6))
         }
-        topBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        topRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         if (ins.topTracks.isNotEmpty()) {
-            topBar.addView(primaryBtn("PLAY TOP") { playList(ins.topTracks.map { it.track }, 0) })
+            topRow.addView(accentPill("Top Mix") { playList(ins.topTracks.map { it.track }, 0) })
         }
-        col.addView(topBar)
+        col.addView(topRow)
 
-        // Persona Banner
         val personaCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = boxDrawable(cPanel, cBorder, 8)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10)
+                topMargin = dp(12)
             }
         }
         personaCard.addView(TextView(this).apply {
             text = "● LIVE  ·  ${ins.persona}"
             setTextColor(cGreen)
-            textSize = 11f
+            textSize = 11.5f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
         })
         personaCard.addView(TextView(this).apply {
-            text = "${ins.discoveryRate}% DISCOVERY · ${String.format("%.1f", ins.avgPlaysPerDay)} PLAYS/DAY · BEST STREAK ${ins.longestStreakDays}D"
+            text = "${ins.discoveryRate}% discovery · ${String.format("%.1f", ins.avgPlaysPerDay)} plays/day · best streak ${ins.longestStreakDays}d"
             setTextColor(cSub)
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setPadding(0, dp(3), 0, 0)
         })
         col.addView(personaCard)
 
-        // 2x3 KPI Grid
         val hrs = ins.totalMinutes / 60
         val mins = ins.totalMinutes % 60
         val timeText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
@@ -631,17 +1098,17 @@ class MainActivity : AppCompatActivity() {
             pair.forEachIndexed { idx, (lbl, v) ->
                 val cell = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = boxDrawable(cPanel, cBorder, 6)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 12)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         if (idx == 1) marginStart = dp(8)
                     }
                 }
-                cell.addView(TextView(this).apply { text = lbl; setTextColor(cSub); textSize = 9.5f; typeface = Typeface.MONOSPACE })
+                cell.addView(TextView(this).apply { text = lbl; setTextColor(cSub); textSize = 10f; typeface = Typeface.MONOSPACE })
                 cell.addView(TextView(this).apply {
                     text = v
                     setTextColor(if (lbl.startsWith("LISTEN") || lbl.startsWith("PEAK")) cAccent else cText)
-                    textSize = 20f
+                    textSize = 21f
                     typeface = Typeface.MONOSPACE
                     setTypeface(typeface, Typeface.BOLD)
                 })
@@ -650,75 +1117,97 @@ class MainActivity : AppCompatActivity() {
             col.addView(row)
         }
 
-        // 14-Day Daily Activity Chart
         col.addView(buildBarChartCard(
-            "14-DAY DAILY ACTIVITY · TODAY: ${ins.dailyActivity.lastOrNull()?.count ?: 0}",
+            "14-DAY ACTIVITY · TODAY: ${ins.dailyActivity.lastOrNull()?.count ?: 0}",
             ins.dailyActivity.map { it.count },
             highlightIdx = ins.dailyActivity.lastIndex
         ))
-
-        // 24-Hour Clock Histogram
         col.addView(buildBarChartCard(
             "24-HOUR CLOCK · PEAK $peakText",
             ins.hourlyDistribution.toList(),
             highlightIdx = ins.peakHour ?: -1
         ))
 
-        // Top Tracks
         col.addView(TextView(this).apply {
-            text = "TOP TRACKS / ON REPEAT"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            setPadding(dp(2), dp(14), 0, dp(6))
+            text = "On Repeat"
+            setTextColor(cText)
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(2), dp(16), 0, dp(8))
         })
         if (ins.topTracks.isEmpty()) {
-            col.addView(emptyHint("Play tracks to populate your live Insights."))
+            col.addView(emptyHint("Play songs to see your live listening insights."))
         } else {
             ins.topTracks.take(8).forEachIndexed { i, stat ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = boxDrawable(cPanel, cBorder, 6)
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 12)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(6)
+                        bottomMargin = dp(8)
                     }
                     setOnClickListener { playTrack(stat.track) }
                 }
                 row.addView(TextView(this).apply {
                     text = String.format("%02d", i + 1)
                     setTextColor(if (i == 0) cAccent else cSub)
-                    textSize = 11f
+                    textSize = 12f
                     typeface = Typeface.MONOSPACE
-                    layoutParams = LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT)
+                    setTypeface(typeface, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT)
                 })
+                val thumb = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(cInset)
+                    layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+                    MobileUiKit.applyRoundedOutline(this, 8)
+                }
+                ImageLoader.load(lifecycleScope, stat.track.thumbnail, thumb)
+                row.addView(thumb)
+
                 val meta = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(10)
+                        marginEnd = dp(8)
+                    }
                 }
-                meta.addView(TextView(this).apply { text = stat.track.title; setTextColor(cText); textSize = 12.5f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-                meta.addView(TextView(this).apply { text = "${stat.track.uploader} · ${stat.sharePct}%"; setTextColor(cSub); textSize = 10.5f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                meta.addView(TextView(this).apply {
+                    text = stat.track.title
+                    setTextColor(cText)
+                    textSize = 13.5f
+                    setTypeface(null, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                meta.addView(TextView(this).apply {
+                    text = "${stat.track.uploader} · ${stat.sharePct}%"
+                    setTextColor(cSub)
+                    textSize = 11.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
                 row.addView(meta)
                 row.addView(TextView(this).apply {
-                    text = "${stat.count}x"
+                    text = "${stat.count}×"
                     setTextColor(cAccent)
-                    textSize = 11f
+                    textSize = 12f
                     typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
                 })
                 col.addView(row)
             }
         }
-
         scroll.addView(col)
-        contentHolder.addView(scroll)
+        return scroll
     }
 
     private fun buildBarChartCard(title: String, values: List<Int>, highlightIdx: Int): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = boxDrawable(cPanel, cBorder, 8)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(10)
             }
@@ -726,7 +1215,7 @@ class MainActivity : AppCompatActivity() {
         card.addView(TextView(this).apply {
             text = title
             setTextColor(cSub)
-            textSize = 10f
+            textSize = 10.5f
             typeface = Typeface.MONOSPACE
         })
         val maxVal = max(1, values.maxOrNull() ?: 1)
@@ -734,14 +1223,17 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)).apply {
-                topMargin = dp(8)
+                topMargin = dp(10)
             }
         }
         values.forEachIndexed { idx, v ->
-            val pct = if (v > 0) max(0.10f, v.toFloat() / maxVal) else 0.04f
+            val pct = if (v > 0) max(0.12f, v.toFloat() / maxVal) else 0.05f
             val bar = View(this).apply {
-                setBackgroundColor(if (idx == highlightIdx && v > 0) cAccent else if (v > 0) cSub else cBorder)
-                layoutParams = LinearLayout.LayoutParams(0, max(dp(3), (dp(70) * pct).toInt()), 1f).apply {
+                background = GradientDrawable().apply {
+                    setColor(if (idx == highlightIdx && v > 0) cAccent else if (v > 0) cSub else cBorder)
+                    cornerRadius = dp(2).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(0, max(dp(4), (dp(68) * pct).toInt()), 1f).apply {
                     marginStart = dp(1)
                     marginEnd = dp(1)
                 }
@@ -752,22 +1244,23 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    private fun renderAiView() {
+    // ── AI CURATOR TAB ────────────────────────────────────────────────────
+    private fun buildAiView(): View {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(6))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         hdr.addView(TextView(this).apply {
-            text = "GEMINI AI CURATOR"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
+            text = "AI Curator"
+            setTextColor(cText)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        hdr.addView(chipBtn(if (store.geminiApiKey.isNotBlank()) "CHANGE KEY" else "SET API KEY", store.geminiApiKey.isBlank()) {
-            showApiKeyDialog()
+        hdr.addView(pillTabButton(if (store.geminiApiKey.isNotBlank()) "API Key ●" else "Set API Key", store.geminiApiKey.isBlank()) {
+            showApiKeySheet()
         })
         wrap.addView(hdr)
 
@@ -776,57 +1269,81 @@ class MainActivity : AppCompatActivity() {
         }
         val msgCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
+            setPadding(dp(16), dp(4), dp(16), dp(16))
         }
 
         if (chatHistory.isEmpty()) {
-            val chips = listOf(
+            msgCol.addView(TextView(this).apply {
+                text = "Ask for a mood mix, genre deep-dive, or songs similar to what's playing."
+                setTextColor(cSub)
+                textSize = 13.5f
+                setPadding(0, dp(4), 0, dp(14))
+            })
+            val prompts = listOf(
                 "Recommend 5 tracks similar to what's playing",
-                "Late-night focus electronic mix (6 tracks)",
-                "High-energy anime & game OST set (6 tracks)"
+                "Late-night electronic & synthwave mix (6 tracks)",
+                "Emotional Japanese indie & anime OST set (6 tracks)"
             )
-            for (prompt in chips) {
-                msgCol.addView(chipBtn(prompt, false) { sendAiPrompt(prompt) }.apply {
+            for (p in prompts) {
+                msgCol.addView(TextView(this).apply {
+                    text = p
+                    setTextColor(cText)
+                    textSize = 13.5f
+                    background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(6)
+                        bottomMargin = dp(8)
                     }
+                    MobileUiKit.attachPressScale(this, 0.97f)
+                    setOnClickListener { sendAiPrompt(p) }
                 })
             }
         } else {
             for (msg in chatHistory) {
+                val isUser = msg.role == "user"
                 val bubble = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = boxDrawable(if (msg.role == "user") cElevated else cPanel, if (msg.role == "user") cAccent else cBorder, 8)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = MobileUiKit.cardDrawable(
+                        this@MainActivity,
+                        if (isUser) cElevated else cPanel,
+                        if (isUser) cAccent else cBorder,
+                        14
+                    )
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(8)
+                        bottomMargin = dp(10)
                     }
                 }
                 bubble.addView(TextView(this).apply {
                     text = msg.text
                     setTextColor(cText)
-                    textSize = 13f
+                    textSize = 14f
+                    setLineSpacing(dp(2).toFloat(), 1f)
                 })
                 for (s in msg.suggestions) {
                     val sRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = boxDrawable(cInset, cBorder, 6)
-                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 10)
+                        setPadding(dp(12), dp(9), dp(10), dp(9))
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = dp(6)
+                            topMargin = dp(8)
                         }
                     }
                     val info = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     }
-                    info.addView(TextView(this).apply { text = s.query; setTextColor(cText); textSize = 12f; setTypeface(null, Typeface.BOLD) })
+                    info.addView(TextView(this).apply { text = s.query; setTextColor(cText); textSize = 13f; setTypeface(null, Typeface.BOLD) })
                     if (s.reason.isNotBlank()) {
-                        info.addView(TextView(this).apply { text = s.reason; setTextColor(cSub); textSize = 10.5f })
+                        info.addView(TextView(this).apply { text = s.reason; setTextColor(cSub); textSize = 11.5f })
                     }
                     sRow.addView(info)
-                    sRow.addView(primaryBtn("▶") { resolveAndPlayQuery(s.query) })
+                    val pBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.PLAY, 18, Color.WHITE, 8).apply {
+                        background = MobileUiKit.pillDrawable(this@MainActivity, cAccent, Color.TRANSPARENT, 999)
+                        setOnClickListener { resolveAndPlayQuery(s.query) }
+                    }
+                    sRow.addView(pBtn)
                     bubble.addView(sRow)
                 }
                 msgCol.addView(bubble)
@@ -838,20 +1355,20 @@ class MainActivity : AppCompatActivity() {
         val inputBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(12), dp(8), dp(12), dp(10))
             setBackgroundColor(cPanel)
         }
         val aiInput = EditText(this).apply {
             hint = "Ask Gemini for songs or a mood mix..."
             setHintTextColor(cSub)
             setTextColor(cText)
-            textSize = 13f
+            textSize = 14f
             isSingleLine = true
-            background = boxDrawable(cInset, cBorder, 6)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = MobileUiKit.pillDrawable(this@MainActivity, cInset, cBorder, 999)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val sendBtn = primaryBtn("SEND") {
+        val sendBtn = accentPill("Send") {
             val q = aiInput.text.toString().trim()
             if (q.isNotEmpty()) {
                 aiInput.setText("")
@@ -859,13 +1376,227 @@ class MainActivity : AppCompatActivity() {
             }
         }
         inputBar.addView(aiInput)
-        inputBar.addView(spaceX(6))
+        inputBar.addView(spaceX(8))
         inputBar.addView(sendBtn)
         wrap.addView(inputBar)
-        contentHolder.addView(wrap)
+        return wrap
     }
 
-    // ── Track RecyclerView with Native Touch Drag-and-Drop (ItemTouchHelper) ─
+    // ── DEDICATED SEARCH OVERLAY ──────────────────────────────────────────
+    private fun buildSearchOverlay() {
+        searchOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(cCanvas)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(cPanel)
+            setPadding(dp(8), dp(10), dp(12), dp(10))
+        }
+        val backBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.BACK, 22, cText, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener { closeSearchOverlay() }
+        }
+        searchEdit = EditText(this).apply {
+            hint = "Search songs, artists, or YouTube URL..."
+            setHintTextColor(cSub)
+            setTextColor(cText)
+            textSize = 15f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = MobileUiKit.pillDrawable(this@MainActivity, cInset, cBorder, 999)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(6)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    runSearch(text.toString())
+                    true
+                } else false
+            }
+        }
+        val clearBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.CLOSE, 18, cSub, 8).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            setOnClickListener {
+                searchEdit.setText("")
+                searchResults = emptyList()
+                renderSearchBody()
+            }
+        }
+        bar.addView(backBtn)
+        bar.addView(searchEdit)
+        bar.addView(clearBtn)
+
+        searchBodyHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        searchOverlay.addView(bar)
+        searchOverlay.addView(divider())
+        searchOverlay.addView(searchBodyHolder)
+    }
+
+    private fun openSearchOverlay() {
+        searchOpen = true
+        searchOverlay.visibility = View.VISIBLE
+        searchOverlay.alpha = 0f
+        searchOverlay.animate().alpha(1f).setDuration(180L).start()
+        renderSearchBody()
+        searchEdit.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(searchEdit, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun closeSearchOverlay() {
+        searchOpen = false
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(searchEdit.windowToken, 0)
+        searchOverlay.animate().alpha(0f).setDuration(160L).withEndAction {
+            searchOverlay.visibility = View.GONE
+        }.start()
+    }
+
+    private fun renderSearchBody() {
+        searchBodyHolder.removeAllViews()
+        if (searchingNow) {
+            searchBodyHolder.addView(emptyHint("Searching YouTube..."))
+            return
+        }
+        if (searchResults.isNotEmpty()) {
+            searchBodyHolder.addView(buildTrackRecycler(searchResults, allowReorder = false))
+            return
+        }
+        val recent = store.getRecentSearches()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+        if (recent.isNotEmpty()) {
+            val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            hdr.addView(TextView(this).apply {
+                text = "Recent searches"
+                setTextColor(cSub)
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            hdr.addView(TextView(this).apply {
+                text = "Clear"
+                setTextColor(cAccent)
+                textSize = 12.5f
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                setOnClickListener { store.clearRecentSearches(); renderSearchBody() }
+            })
+            col.addView(hdr)
+
+            for (q in recent) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 10)
+                    setPadding(dp(4), dp(11), dp(4), dp(11))
+                    setOnClickListener {
+                        searchEdit.setText(q)
+                        searchEdit.setSelection(q.length)
+                        runSearch(q)
+                    }
+                }
+                r.addView(MobileUiKit.iconView(this, MobileUiKit.Icon.SEARCH, 18, cSub, 2))
+                r.addView(TextView(this).apply {
+                    text = q
+                    setTextColor(cText)
+                    textSize = 14.5f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(12)
+                    }
+                })
+                col.addView(r)
+            }
+        } else {
+            col.addView(emptyHint("Type a song name, artist, or paste any YouTube link."))
+        }
+        scroll.addView(col)
+        searchBodyHolder.addView(scroll)
+    }
+
+    // ── Track Rows & Drag-and-Drop RecyclerView ───────────────────────────
+    private fun buildStandardTrackRow(
+        tr: Track,
+        isActive: Boolean,
+        onRemove: ((Track) -> Unit)?
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = MobileUiKit.cardDrawable(
+                this@MainActivity,
+                if (isActive) MobileUiKit.withAlpha(cAccent, 20) else Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                10
+            )
+            setPadding(dp(16), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+            val thumb = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(cInset)
+                layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+                MobileUiKit.applyRoundedOutline(this, 8)
+            }
+            ImageLoader.load(lifecycleScope, tr.thumbnail, thumb)
+            addView(thumb)
+
+            val meta = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(6)
+                }
+            }
+            meta.addView(TextView(this@MainActivity).apply {
+                text = tr.title
+                setTextColor(if (isActive) cAccent else cText)
+                textSize = 14.5f
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            meta.addView(TextView(this@MainActivity).apply {
+                text = if (tr.duration.isNotBlank()) "${tr.uploader} · ${tr.duration}" else tr.uploader
+                setTextColor(cSub)
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            })
+            addView(meta)
+
+            val moreBtn = MobileUiKit.iconView(this@MainActivity, MobileUiKit.Icon.MORE_VERT, 18, cSub, 10).apply {
+                background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+                setOnClickListener {
+                    showTrackActionSheet(tr, onRemove?.let { fn -> { fn(tr) } })
+                }
+            }
+            addView(moreBtn)
+
+            setOnClickListener {
+                playTrack(tr)
+                if (searchOpen) closeSearchOverlay()
+            }
+        }
+    }
+
     private fun buildTrackRecycler(
         tracks: List<Track>,
         allowReorder: Boolean,
@@ -875,13 +1606,13 @@ class MainActivity : AppCompatActivity() {
         val items = tracks.toMutableList()
         val rv = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(24))
         }
-
         var touchHelper: ItemTouchHelper? = null
 
         val adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount(): Int = items.size
-
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                 val row = LinearLayout(parent.context).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -897,15 +1628,15 @@ class MainActivity : AppCompatActivity() {
                 row.removeAllViews()
                 val tr = items[position]
                 val isPlaying = currentTrack?.id == tr.id
-                row.setBackgroundColor(if (isPlaying) cElevated else cCanvas)
+                row.background = MobileUiKit.cardDrawable(
+                    this@MainActivity,
+                    if (isPlaying) MobileUiKit.withAlpha(cAccent, 20) else Color.TRANSPARENT,
+                    Color.TRANSPARENT,
+                    0
+                )
 
                 if (allowReorder) {
-                    val grip = TextView(this@MainActivity).apply {
-                        text = "≡"
-                        setTextColor(cSub)
-                        textSize = 20f
-                        gravity = Gravity.CENTER
-                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(40))
+                    val grip = MobileUiKit.iconView(this@MainActivity, MobileUiKit.Icon.DRAG_HANDLE, 20, cSub, 8).apply {
                         setOnTouchListener { _, ev ->
                             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                                 touchHelper?.startDrag(holder)
@@ -919,7 +1650,10 @@ class MainActivity : AppCompatActivity() {
                 val thumb = ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setBackgroundColor(cInset)
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                        if (!allowReorder) marginStart = dp(4)
+                    }
+                    MobileUiKit.applyRoundedOutline(this, 8)
                 }
                 ImageLoader.load(lifecycleScope, tr.thumbnail, thumb)
                 row.addView(thumb)
@@ -927,14 +1661,14 @@ class MainActivity : AppCompatActivity() {
                 val meta = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = dp(10)
+                        marginStart = dp(12)
                         marginEnd = dp(6)
                     }
                 }
                 meta.addView(TextView(this@MainActivity).apply {
                     text = tr.title
                     setTextColor(if (isPlaying) cAccent else cText)
-                    textSize = 13f
+                    textSize = 14.5f
                     setTypeface(null, Typeface.BOLD)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -942,38 +1676,25 @@ class MainActivity : AppCompatActivity() {
                 meta.addView(TextView(this@MainActivity).apply {
                     text = if (tr.duration.isNotBlank()) "${tr.uploader} · ${tr.duration}" else tr.uploader
                     setTextColor(cSub)
-                    textSize = 11f
+                    textSize = 12f
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
                 })
                 row.addView(meta)
 
-                val likeBtn = TextView(this@MainActivity).apply {
-                    val liked = store.isFavorite(tr.id)
-                    text = if (liked) "♥" else "♡"
-                    setTextColor(if (liked) cAccent else cSub)
-                    textSize = 18f
-                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                val moreBtn = MobileUiKit.iconView(this@MainActivity, MobileUiKit.Icon.MORE_VERT, 18, cSub, 10).apply {
+                    background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
                     setOnClickListener {
-                        store.toggleFavorite(tr)
-                        notifyItemChanged(holder.bindingAdapterPosition)
-                        syncTrackMetaUI()
+                        showTrackActionSheet(tr, onRemove?.let { fn -> { fn(tr) } })
                     }
                 }
-                row.addView(likeBtn)
+                row.addView(moreBtn)
 
-                val menuBtn = TextView(this@MainActivity).apply {
-                    text = "+"
-                    setTextColor(cText)
-                    textSize = 18f
-                    gravity = Gravity.CENTER
-                    background = boxDrawable(cPanel, cBorder, 5)
-                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                    setOnClickListener { showTrackActionSheet(tr, onRemove) }
+                row.setOnClickListener {
+                    playTrack(tr)
+                    if (searchOpen) closeSearchOverlay()
                 }
-                row.addView(menuBtn)
-
-                row.setOnClickListener { playTrack(tr) }
             }
         }
 
@@ -991,6 +1712,16 @@ class MainActivity : AppCompatActivity() {
                     onReorder(from, to)
                     return true
                 }
+                override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                    super.onSelectedChanged(viewHolder, actionState)
+                    if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                        viewHolder?.itemView?.animate()?.scaleX(1.02f)?.scaleY(1.02f)?.alpha(0.92f)?.setDuration(120L)?.start()
+                    }
+                }
+                override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                    super.clearView(recyclerView, viewHolder)
+                    viewHolder.itemView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120L).start()
+                }
                 override fun onSwiped(vh: RecyclerView.ViewHolder, dir: Int) {}
                 override fun isLongPressDragEnabled(): Boolean = true
             })
@@ -1001,443 +1732,511 @@ class MainActivity : AppCompatActivity() {
         return rv
     }
 
-    // ── Fullscreen Listening Room Stage (6-Style Visualizer + Lyrics + DSP) ─
-    private fun buildStageOverlay() {
-        val overlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cCanvas)
-            visibility = View.GONE
-            isClickable = true
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        }
-
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(8))
-            setBackgroundColor(cPanel)
-        }
-        top.addView(chipBtn("↓ CLOSE", false) { overlay.visibility = View.GONE })
-        stageTelemetry = TextView(this).apply {
-            text = "LISTENING ROOM"
-            setTextColor(cSub)
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        top.addView(stageTelemetry)
-        top.addView(chipBtn("QUEUE", false) { showQueueDialog() })
-        top.addView(spaceX(6))
-        top.addView(chipBtn("STUDIO", true) { showAudioStudioDialog() })
-        overlay.addView(top)
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(12), dp(16), dp(24))
-        }
-
-        stageCover = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = boxDrawable(cInset, cBorder, 10)
-            layoutParams = LinearLayout.LayoutParams(dp(210), dp(210))
-        }
-        body.addView(stageCover)
-
-        // 6-Style Signal Analyzer Card
-        val vizCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = boxDrawable(cInset, cBorder, 8)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
+    // ── REVAMPED MATERIAL BOTTOM SHEETS (Zero Stock AlertDialogs!) ────────
+    private fun showTrackActionSheet(track: Track, onRemove: (() -> Unit)?) {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            // Header with cover art, title, artist, and instant Favorite heart
+            val hdr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(2), dp(4), dp(14))
             }
-        }
-        val vizHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        vizHeader.addView(TextView(this).apply {
-            text = "SIGNAL ANALYZER"
-            setTextColor(cSub)
-            textSize = 9.5f
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        stageBeatLed = TextView(this).apply {
-            text = "● BEAT"
-            setTextColor(cSub)
-            textSize = 9.5f
-            typeface = Typeface.MONOSPACE
-        }
-        vizHeader.addView(stageBeatLed)
-        vizCard.addView(vizHeader)
+            val thumb = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(cInset)
+                layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+                MobileUiKit.applyRoundedOutline(this, 10)
+            }
+            ImageLoader.load(lifecycleScope, track.thumbnail, thumb)
+            hdr.addView(thumb)
 
-        val styleScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
+            val meta = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(8)
+                }
             }
-        }
-        val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val styleDefs = listOf(
-            "spectrum" to "SPECTRUM",
-            "pulse" to "PULSE",
-            "scope" to "SCOPE",
-            "mirror" to "MIRROR",
-            "ribbon" to "RIBBON",
-            "vu" to "VU METER"
-        )
-        val styleBtns = mutableListOf<Pair<String, TextView>>()
-        fun refreshStyleBtns() {
-            for ((k, b) in styleBtns) {
-                val act = store.vizStyle == k
-                b.background = boxDrawable(if (act) cElevated else cPanel, if (act) cAccent else cBorder, 4)
-                b.setTextColor(if (act) cAccent else cSub)
+            meta.addView(TextView(this).apply {
+                text = track.title
+                setTextColor(cText)
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            meta.addView(TextView(this).apply {
+                text = if (track.duration.isNotBlank()) "${track.uploader} · ${track.duration}" else track.uploader
+                setTextColor(cSub)
+                textSize = 12.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            hdr.addView(meta)
+
+            val liked = store.isFavorite(track.id)
+            val heartBtn = MobileUiKit.iconView(
+                this,
+                if (liked) MobileUiKit.Icon.HEART_FILLED else MobileUiKit.Icon.HEART_OUTLINE,
+                22,
+                if (liked) cAccent else cSub,
+                8
+            ).apply {
+                background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+                setOnClickListener {
+                    toggleFavoriteWithFeedback(track)
+                    dialog.dismiss()
+                }
             }
-        }
-        for ((k, lbl) in styleDefs) {
-            val b = TextView(this).apply {
-                text = lbl
-                textSize = 9.5f
-                typeface = Typeface.MONOSPACE
-                setPadding(dp(8), dp(4), dp(8), dp(4))
+            hdr.addView(heartBtn)
+            col.addView(hdr)
+            col.addView(divider())
+            col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(6)) })
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.PLAY_NEXT, "Play next", "Insert right after current track",
+                cText, cSub, cText
+            ) {
+                val pos = max(0, queueIndex + 1).coerceAtMost(queue.size)
+                queue.add(pos, track)
+                nowPlaying.refreshQueueList()
+                toast("Playing next: ${track.title}")
+                dialog.dismiss()
+            })
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.ADD_QUEUE, "Add to queue", "Append to the end of Up Next",
+                cText, cSub, cText
+            ) {
+                queue.add(track)
+                nowPlaying.refreshQueueList()
+                toast("Added to queue")
+                dialog.dismiss()
+            })
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.ADD_PLAYLIST, "Add to playlist", "Save into an existing or new playlist",
+                cText, cSub, cText
+            ) {
+                dialog.dismiss()
+                showPlaylistPickerSheet(track)
+            })
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.RADIO, "Start similar radio", "Queue songs with a matching vibe",
+                cText, cSub, cAccent
+            ) {
+                dialog.dismiss()
+                startRadioFromTrack(track)
+            })
+
+            if (onRemove != null) {
+                col.addView(MobileUiKit.sheetActionRow(
+                    this, MobileUiKit.Icon.REMOVE, "Remove from list", null,
+                    cAccent, cSub, cAccent
+                ) {
+                    onRemove()
+                    dialog.dismiss()
+                })
+            }
+        }.show()
+    }
+
+    private fun showPlaylistPickerSheet(track: Track) {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "Save to playlist"
+                setTextColor(cText)
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(4), 0, dp(4), dp(12))
+            })
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.ADD_PLAYLIST, "Create new playlist", "Start a new playlist with this track",
+                cAccent, cSub, cAccent
+            ) {
+                dialog.dismiss()
+                showCreatePlaylistSheet(initialTrack = track)
+            })
+
+            val pls = store.getPlaylists()
+            if (pls.isNotEmpty()) {
+                col.addView(divider())
+                for (pl in pls) {
+                    col.addView(MobileUiKit.sheetActionRow(
+                        this, MobileUiKit.Icon.LIBRARY, pl.name,
+                        "${pl.tracks.size} ${if (pl.tracks.size == 1) "song" else "songs"}",
+                        cText, cSub, cText
+                    ) {
+                        store.addTrackToPlaylist(pl.id, track)
+                        toast("Added to ${pl.name}")
+                        if (activeTab == "library") renderActiveTab()
+                        dialog.dismiss()
+                    })
+                }
+            }
+        }.show()
+    }
+
+    private fun showAudioStudioSheet() {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            val hdr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), 0, dp(4), dp(12))
+            }
+            hdr.addView(TextView(this).apply {
+                text = "Audio Studio"
+                setTextColor(cText)
+                textSize = 19f
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            hdr.addView(pillTabButton("Reset", false) {
+                dsp = AudioDspSettings()
+                PlaybackService.instance?.applyDspSettings(dsp)
+                nowPlaying.syncMeta()
+                dialog.dismiss()
+                toast("Audio Studio reset")
+            })
+            col.addView(hdr)
+
+            val speedLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
+            val pitchLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
+            val revLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
+            val speedBar = SeekBar(this).apply { max = 150; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
+            val pitchBar = SeekBar(this).apply { max = 48; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
+            val revBar = SeekBar(this).apply { max = 100; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
+            lateinit var tapeBtn: TextView
+
+            val vibeBtns = mutableListOf<Pair<String, TextView>>()
+            val eqBtns = mutableListOf<Pair<String, TextView>>()
+
+            fun syncUi() {
+                speedLbl.text = "PLAYBACK SPEED · ${String.format("%.2fx", dsp.speed)}"
+                pitchLbl.text = "VOICE PITCH · ${if (dsp.pitchSemitones > 0) "+" else ""}${String.format("%.1f", dsp.pitchSemitones)} st"
+                revLbl.text = "REVERB MIX · ${dsp.reverbMix}%"
+                speedBar.progress = ((dsp.speed - 0.5f) * 100f).toInt().coerceIn(0, 150)
+                pitchBar.progress = ((dsp.pitchSemitones + 12f) * 2f).toInt().coerceIn(0, 48)
+                revBar.progress = dsp.reverbMix.coerceIn(0, 100)
+                tapeBtn.text = if (dsp.tapeLink) "Tape Pitch Link: ON" else "Tape Pitch Link: OFF"
+                tapeBtn.setTextColor(if (dsp.tapeLink) Color.WHITE else cText)
+                tapeBtn.background = MobileUiKit.pillDrawable(this, if (dsp.tapeLink) cAccent else cInset, cBorder, 999)
+                for ((k, b) in vibeBtns) {
+                    val act = dsp.vibe == k
+                    b.setTextColor(if (act) Color.WHITE else cText)
+                    b.background = MobileUiKit.pillDrawable(this, if (act) cAccent else cInset, cBorder, 999)
+                }
+                for ((k, b) in eqBtns) {
+                    val act = dsp.eqPreset == k
+                    b.setTextColor(if (act) Color.WHITE else cText)
+                    b.background = MobileUiKit.pillDrawable(this, if (act) cAccent else cInset, cBorder, 999)
+                }
+                nowPlaying.syncMeta()
+            }
+
+            fun pushDsp() {
+                PlaybackService.instance?.applyDspSettings(dsp)
+                syncUi()
+            }
+
+            val vibeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val vibes = listOf("normal" to "Normal", "slowed" to "Slowed + Rev", "nightcore" to "Nightcore")
+            for ((k, lbl) in vibes) {
+                val b = TextView(this).apply {
+                    text = lbl
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(8)
+                    }
+                    setOnClickListener {
+                        dsp = when (k) {
+                            "slowed" -> dsp.copy(vibe = "slowed", speed = 0.85f, pitchSemitones = 0f, tapeLink = true, reverbMix = 50)
+                            "nightcore" -> dsp.copy(vibe = "nightcore", speed = 1.22f, pitchSemitones = 0f, tapeLink = true, reverbMix = 0)
+                            else -> dsp.copy(vibe = "normal", speed = 1.0f, pitchSemitones = 0f, tapeLink = false, reverbMix = 0)
+                        }
+                        pushDsp()
+                    }
+                }
+                vibeBtns.add(k to b)
+                vibeRow.addView(b)
+            }
+            col.addView(vibeRow)
+
+            tapeBtn = TextView(this).apply {
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(5)
+                    topMargin = dp(10)
                 }
                 setOnClickListener {
-                    store.vizStyle = k
-                    stageVisualizer?.style = k
-                    refreshStyleBtns()
+                    dsp = dsp.copy(tapeLink = !dsp.tapeLink, vibe = "custom")
+                    pushDsp()
                 }
             }
-            styleBtns.add(k to b)
-            styleRow.addView(b)
-        }
-        refreshStyleBtns()
-        styleScroll.addView(styleRow)
-        vizCard.addView(styleScroll)
+            col.addView(tapeBtn)
 
-        stageVisualizer = VisualizerView(this).apply {
-            style = store.vizStyle
-            isLight = store.isLightTheme
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(138)).apply {
-                topMargin = dp(8)
-            }
-        }
-        vizCard.addView(stageVisualizer)
-        body.addView(vizCard)
-
-        // Track meta + Heart
-        val metaRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
-            }
-        }
-        val metaCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        stageTitle = TextView(this).apply { text = "No Track Loaded"; setTextColor(cText); textSize = 17f; setTypeface(null, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        stageArtist = TextView(this).apply { text = "Select a track"; setTextColor(cSub); textSize = 12.5f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        metaCol.addView(stageTitle)
-        metaCol.addView(stageArtist)
-        stageLikeBtn = TextView(this).apply {
-            text = "♡"
-            setTextColor(cSub)
-            textSize = 24f
-            setPadding(dp(10), dp(4), dp(6), dp(4))
-            setOnClickListener {
-                currentTrack?.let { tr ->
-                    store.toggleFavorite(tr)
-                    syncTrackMetaUI()
-                }
-            }
-        }
-        metaRow.addView(metaCol)
-        metaRow.addView(stageLikeBtn)
-        body.addView(metaRow)
-
-        // Scrubber
-        val scrubRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-        }
-        stageCurTime = TextView(this).apply { text = "0:00"; setTextColor(cSub); textSize = 11f; typeface = Typeface.MONOSPACE }
-        stageSeek = SeekBar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) stageCurTime?.text = fmtTime(progress)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) { stageSeeking = true }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    stageSeeking = false
-                    PlaybackService.instance?.getExoPlayer()?.seekTo((sb?.progress ?: 0) * 1000L)
-                }
-            })
-        }
-        stageTotTime = TextView(this).apply { text = "0:00"; setTextColor(cSub); textSize = 11f; typeface = Typeface.MONOSPACE }
-        scrubRow.addView(stageCurTime)
-        scrubRow.addView(stageSeek)
-        scrubRow.addView(stageTotTime)
-        body.addView(scrubRow)
-
-        // Transport Buttons
-        val ctrlRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-        }
-        val shufBtn = chipBtn("SHUF", shuffleOn) {
-            shuffleOn = !shuffleOn
-            toast("Shuffle: ${if (shuffleOn) "ON" else "OFF"}")
-        }
-        val prevBtn = chipBtn("⏮", false) { playPrev() }
-        stagePlayBtn = primaryBtn("▶") { togglePlayPause() }.apply {
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(42)).apply {
-                marginStart = dp(10)
-                marginEnd = dp(10)
-            }
-        }
-        val nextBtn = chipBtn("⏭", false) { playNext() }
-        val repBtn = chipBtn("REP", repeatMode > 0) {
-            repeatMode = (repeatMode + 1) % 3
-            val label = when (repeatMode) { 1 -> "Queue"; 2 -> "Repeat One"; else -> "Off" }
-            toast("Repeat: $label")
-        }
-        ctrlRow.addView(shufBtn); ctrlRow.addView(spaceX(6))
-        ctrlRow.addView(prevBtn)
-        ctrlRow.addView(stagePlayBtn)
-        ctrlRow.addView(nextBtn); ctrlRow.addView(spaceX(6))
-        ctrlRow.addView(repBtn)
-        body.addView(ctrlRow)
-
-        // Synced Lyrics Panel + Manual Search button
-        val lyrCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = boxDrawable(cPanel, cBorder, 8)
-            setPadding(dp(12), dp(10), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(14)
-            }
-        }
-        val lyrTop = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        stageLyricsBadge = TextView(this).apply {
-            text = "LYRICS · IDLE"
-            setTextColor(cSub)
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        lyrTop.addView(stageLyricsBadge)
-        lyrTop.addView(chipBtn("SEARCH LYRICS", false) { showManualLyricsDialog() })
-        lyrCard.addView(lyrTop)
-
-        stageLyricsList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-        }
-        lyrCard.addView(stageLyricsList)
-        body.addView(lyrCard)
-
-        scroll.addView(body)
-        overlay.addView(scroll)
-        stageOverlay = overlay
-        rootFrame.addView(overlay)
-    }
-
-    private fun openStageOverlay() {
-        stageOverlay?.visibility = View.VISIBLE
-        syncTrackMetaUI()
-        renderStageLyrics()
-    }
-
-    // ── Audio Studio Dialog (Adjustable Slowed+Reverb, Nightcore, Pitch, Reverb, EQ) ─
-    private fun showAudioStudioDialog() {
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setBackgroundColor(cPanel)
-        }
-
-        val speedLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11f; typeface = Typeface.MONOSPACE }
-        val pitchLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11f; typeface = Typeface.MONOSPACE }
-        val revLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11f; typeface = Typeface.MONOSPACE }
-
-        val speedBar = SeekBar(this).apply { max = 150 } // 0.50 .. 2.00
-        val pitchBar = SeekBar(this).apply { max = 48 }  // -12.0 .. +12.0 (0.5 st)
-        val revBar = SeekBar(this).apply { max = 100 }
-        lateinit var tapeBtn: TextView
-
-        fun syncLabels() {
-            speedLbl.text = "PLAYBACK SPEED: ${String.format("%.2fx", dsp.speed)}"
-            pitchLbl.text = "VOICE PITCH: ${if (dsp.pitchSemitones > 0) "+" else ""}${String.format("%.1f", dsp.pitchSemitones)} st"
-            revLbl.text = "REVERB MIX: ${dsp.reverbMix}%"
-            speedBar.progress = ((dsp.speed - 0.5f) * 100f).toInt().coerceIn(0, 150)
-            pitchBar.progress = ((dsp.pitchSemitones + 12f) * 2f).toInt().coerceIn(0, 48)
-            revBar.progress = dsp.reverbMix.coerceIn(0, 100)
-            tapeBtn.text = if (dsp.tapeLink) "TAPE PITCH LINK: ON" else "TAPE PITCH LINK: OFF"
-            tapeBtn.setTextColor(if (dsp.tapeLink) cAccent else cSub)
-        }
-
-        fun pushDsp() {
-            PlaybackService.instance?.applyDspSettings(dsp)
-            syncLabels()
-        }
-
-        // Vibe Presets
-        val vibeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        vibeRow.addView(chipBtn("NORMAL", dsp.vibe == "normal") {
-            dsp = dsp.copy(vibe = "normal", speed = 1.0f, pitchSemitones = 0f, tapeLink = false, reverbMix = 0)
-            pushDsp()
-        })
-        vibeRow.addView(spaceX(6))
-        vibeRow.addView(chipBtn("SLOWED+REV", dsp.vibe == "slowed") {
-            dsp = dsp.copy(vibe = "slowed", speed = 0.85f, pitchSemitones = 0f, tapeLink = true, reverbMix = 50)
-            pushDsp()
-        })
-        vibeRow.addView(spaceX(6))
-        vibeRow.addView(chipBtn("NIGHTCORE", dsp.vibe == "nightcore") {
-            dsp = dsp.copy(vibe = "nightcore", speed = 1.22f, pitchSemitones = 0f, tapeLink = true, reverbMix = 0)
-            pushDsp()
-        })
-        col.addView(vibeRow)
-
-        tapeBtn = chipBtn("TAPE PITCH LINK", dsp.tapeLink) {
-            dsp = dsp.copy(tapeLink = !dsp.tapeLink)
-            pushDsp()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10)
-            }
-        }
-        col.addView(tapeBtn)
-
-        speedBar.setOnSeekBarChangeListener(simpleSeek { p ->
-            dsp = dsp.copy(speed = 0.5f + p / 100f)
-            pushDsp()
-        })
-        pitchBar.setOnSeekBarChangeListener(simpleSeek { p ->
-            dsp = dsp.copy(pitchSemitones = (p / 2f) - 12f)
-            pushDsp()
-        })
-        revBar.setOnSeekBarChangeListener(simpleSeek { p ->
-            dsp = dsp.copy(reverbMix = p)
-            pushDsp()
-        })
-
-        col.addView(speedLbl.apply { setPadding(0, dp(10), 0, dp(2)) })
-        col.addView(speedBar)
-        col.addView(pitchLbl.apply { setPadding(0, dp(8), 0, dp(2)) })
-        col.addView(pitchBar)
-        col.addView(revLbl.apply { setPadding(0, dp(8), 0, dp(2)) })
-        col.addView(revBar)
-
-        // EQ Presets
-        col.addView(TextView(this).apply {
-            text = "EQUALIZER PRESETS"
-            setTextColor(cSub)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, dp(12), 0, dp(6))
-        })
-        val eqMap = mapOf(
-            "flat" to intArrayOf(0, 0, 0, 0, 0),
-            "bass" to intArrayOf(7, 4, 0, -1, 1),
-            "vocal" to intArrayOf(-2, 1, 5, 4, 1),
-            "warm" to intArrayOf(4, 3, 1, -2, -3),
-            "bright" to intArrayOf(-1, 0, 2, 5, 6)
-        )
-        val eqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((name, bands) in eqMap) {
-            eqRow.addView(chipBtn(name.uppercase(), dsp.eqPreset == name) {
-                dsp = dsp.copy(eqPreset = name, eqBands = bands.copyOf())
+            speedBar.setOnSeekBarChangeListener(simpleSeek { p ->
+                dsp = dsp.copy(speed = 0.5f + p / 100f, vibe = "custom")
                 pushDsp()
-                toast("EQ: ${name.uppercase()}")
             })
-            eqRow.addView(spaceX(4))
-        }
-        col.addView(eqRow)
+            pitchBar.setOnSeekBarChangeListener(simpleSeek { p ->
+                dsp = dsp.copy(pitchSemitones = (p / 2f) - 12f, vibe = "custom")
+                pushDsp()
+            })
+            revBar.setOnSeekBarChangeListener(simpleSeek { p ->
+                dsp = dsp.copy(reverbMix = p, vibe = "custom")
+                pushDsp()
+            })
 
-        syncLabels()
-        scroll.addView(col)
-        AlertDialog.Builder(this)
-            .setTitle("Audio Studio DSP")
-            .setView(scroll)
-            .setPositiveButton("Done", null)
-            .show()
-    }
+            col.addView(speedLbl.apply { setPadding(dp(4), dp(12), 0, dp(2)) })
+            col.addView(speedBar)
+            col.addView(pitchLbl.apply { setPadding(dp(4), dp(8), 0, dp(2)) })
+            col.addView(pitchBar)
+            col.addView(revLbl.apply { setPadding(dp(4), dp(8), 0, dp(2)) })
+            col.addView(revBar)
 
-    // ── Queue Modal with Native Touch Drag-and-Drop ───────────────────────
-    private fun showQueueDialog() {
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cCanvas)
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        if (queue.isEmpty()) {
-            wrap.addView(emptyHint("Queue is empty."))
-        } else {
-            val rv = buildTrackRecycler(
-                queue,
-                allowReorder = true,
-                onReorder = { from, to ->
-                    if (from in queue.indices && to in queue.indices) {
-                        val cur = queue.getOrNull(queueIndex)
-                        val moved = queue.removeAt(from)
-                        queue.add(to, moved)
-                        if (cur != null) queueIndex = queue.indexOf(cur)
+            col.addView(TextView(this).apply {
+                text = "EQUALIZER"
+                setTextColor(cSub)
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setPadding(dp(4), dp(12), 0, dp(8))
+            })
+            val eqScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val eqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val eqMap = listOf(
+                "flat" to intArrayOf(0, 0, 0, 0, 0),
+                "bass" to intArrayOf(7, 4, 0, -1, 1),
+                "vocal" to intArrayOf(-2, 1, 5, 4, 1),
+                "warm" to intArrayOf(4, 3, 1, -2, -3),
+                "bright" to intArrayOf(-1, 0, 2, 5, 6)
+            )
+            for ((name, bands) in eqMap) {
+                val b = TextView(this).apply {
+                    text = name.replaceFirstChar { it.uppercase() }
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(6)
                     }
-                },
-                onRemove = { tr ->
-                    val idx = queue.indexOf(tr)
-                    if (idx >= 0) {
-                        queue.removeAt(idx)
-                        if (idx < queueIndex) queueIndex--
+                    setOnClickListener {
+                        dsp = dsp.copy(eqPreset = name, eqBands = bands.copyOf())
+                        pushDsp()
                     }
                 }
-            )
-            wrap.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Up Next Queue (${queue.size}) · Drag ≡ to Reorder")
-            .setView(wrap)
-            .setNegativeButton("Clear") { _, _ -> queue.clear(); queueIndex = -1 }
-            .setPositiveButton("Close", null)
-            .show()
+                eqBtns.add(name to b)
+                eqRow.addView(b)
+            }
+            eqScroll.addView(eqRow)
+            col.addView(eqScroll)
+            syncUi()
+        }.show()
     }
 
-    // ── Playback & Actions ────────────────────────────────────────────────
+    private fun showApiKeySheet() {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "Gemini AI API Key"
+                setTextColor(cText)
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+            })
+            val status = store.getMaskedApiKey()?.let { "Active key: $it" } ?: "Not configured yet"
+            col.addView(TextView(this).apply {
+                text = "$status · Stored locally on your phone."
+                setTextColor(cSub)
+                textSize = 12.5f
+                setPadding(0, dp(4), 0, dp(12))
+            })
+            val inp = EditText(this).apply {
+                hint = "Paste AIzaSy... key"
+                setHintTextColor(cSub)
+                setTextColor(cText)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText(store.geminiApiKey)
+                background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 12)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            col.addView(inp)
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(14)
+                }
+            }
+            btnRow.addView(pillTabButton("Cancel", false) { dialog.dismiss() })
+            btnRow.addView(spaceX(8))
+            btnRow.addView(accentPill("Save Key") {
+                store.geminiApiKey = inp.text.toString().trim()
+                toast(if (store.geminiApiKey.isNotBlank()) "Gemini API key saved" else "API key cleared")
+                dialog.dismiss()
+                buildShell()
+            })
+            col.addView(btnRow)
+        }.show()
+    }
+
+    private fun showCreatePlaylistSheet(initialTrack: Track? = null) {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "New Playlist"
+                setTextColor(cText)
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(12))
+            })
+            val inp = EditText(this).apply {
+                hint = "Playlist name..."
+                setHintTextColor(cSub)
+                setTextColor(cText)
+                isSingleLine = true
+                background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 12)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            col.addView(inp)
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(14)
+                }
+            }
+            btnRow.addView(pillTabButton("Cancel", false) { dialog.dismiss() })
+            btnRow.addView(spaceX(8))
+            btnRow.addView(accentPill("Create") {
+                val name = inp.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    val pl = store.createPlaylist(name)
+                    if (initialTrack != null) {
+                        store.addTrackToPlaylist(pl.id, initialTrack)
+                        toast("Created ${pl.name} & added track")
+                    } else {
+                        toast("Created ${pl.name}")
+                    }
+                    if (activeTab == "library") renderActiveTab()
+                    dialog.dismiss()
+                }
+            })
+            col.addView(btnRow)
+        }.show()
+    }
+
+    private fun showManualLyricsSheet() {
+        val tr = currentTrack ?: return
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "Search Lyrics"
+                setTextColor(cText)
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(10))
+            })
+            val tIn = EditText(this).apply {
+                hint = "Song Title"
+                setHintTextColor(cSub)
+                setTextColor(cText)
+                isSingleLine = true
+                setText(tr.title)
+                background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 12)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+            }
+            val aIn = EditText(this).apply {
+                hint = "Artist (optional)"
+                setHintTextColor(cSub)
+                setTextColor(cText)
+                isSingleLine = true
+                setText(tr.uploader)
+                background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 12)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                }
+            }
+            col.addView(tIn)
+            col.addView(aIn)
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(14)
+                }
+            }
+            btnRow.addView(pillTabButton("Cancel", false) { dialog.dismiss() })
+            btnRow.addView(spaceX(8))
+            btnRow.addView(accentPill("Find Lyrics") {
+                fetchLyrics(tr, tIn.text.toString().trim(), aIn.text.toString().trim())
+                dialog.dismiss()
+            })
+            col.addView(btnRow)
+        }.show()
+    }
+
+    // ── Playback, Home Mix & Stream Recovery Engine ───────────────────────
+    private fun loadInitialHomeMix() {
+        homeMixJob?.cancel()
+        loadingHomeMix = true
+        homeMixJob = lifecycleScope.launch {
+            try {
+                val recent = store.getUniqueRecentTracks(27)
+                val favs = store.getFavorites()
+                val seed = recent.firstOrNull() ?: favs.firstOrNull()
+                if (seed != null) {
+                    homeMixTracks = YouTubeExtractor.getSimilarTracks(seed.id, 15)
+                } else {
+                    val picks = YouTubeExtractor.search("popular indie electronic anime music official audio", 27)
+                    starterCarouselTracks = picks.distinctBy { it.id }.take(27)
+                    homeMixTracks = picks.drop(9).take(12).ifEmpty { picks.take(12) }
+                }
+            } catch (_: Exception) {
+            } finally {
+                loadingHomeMix = false
+                if (activeTab == "home") renderActiveTab()
+            }
+        }
+    }
+
+    private fun loadMoodMix(label: String, query: String) {
+        homeMixJob?.cancel()
+        loadingHomeMix = true
+        homeMixJob = lifecycleScope.launch {
+            try {
+                homeMixTracks = YouTubeExtractor.search(query, 16)
+            } catch (e: Exception) {
+                toast("Could not load $label mix")
+            } finally {
+                loadingHomeMix = false
+                if (activeTab == "home") renderActiveTab()
+            }
+        }
+    }
+
     private fun runSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
-        toast("Searching YouTube...")
+        store.addRecentSearch(q)
+        searchingNow = true
+        renderSearchBody()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(searchEdit.windowToken, 0)
         lifecycleScope.launch {
             try {
                 searchResults = YouTubeExtractor.search(q, 25)
-                activeTab = "explore"
-                renderActiveTab()
-                if (searchResults.isEmpty()) toast("No results found")
+                if (searchResults.isEmpty()) toast("No songs found")
             } catch (e: Exception) {
                 toast("Search failed: ${e.message}")
+            } finally {
+                searchingNow = false
+                renderSearchBody()
             }
         }
     }
@@ -1450,7 +2249,21 @@ class MainActivity : AppCompatActivity() {
         playTrack(queue[queueIndex], keepQueue = true)
     }
 
-    private fun playTrack(track: Track, keepQueue: Boolean = false) {
+    private fun startRadioFromTrack(track: Track) {
+        toast("Building similar radio...")
+        lifecycleScope.launch {
+            try {
+                val sim = YouTubeExtractor.getSimilarTracks(track.id, 18)
+                val radioList = mutableListOf(track)
+                radioList.addAll(sim.filter { it.id != track.id })
+                playList(radioList, 0)
+            } catch (e: Exception) {
+                playTrack(track)
+            }
+        }
+    }
+
+    private fun playTrack(track: Track, keepQueue: Boolean = false, preferAlternative: Boolean = false) {
         if (!keepQueue) {
             val existing = queue.indexOfFirst { it.id == track.id }
             if (existing >= 0) {
@@ -1461,31 +2274,82 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (!preferAlternative) retriedTrackId = null
         currentTrack = track
-        currentStreamInfo = "RESOLVING STREAM..."
+        currentStreamInfo = "LOADING..."
+        miniDockWrap.visibility = View.VISIBLE
         syncTrackMetaUI()
         fetchLyrics(track)
+        fetchSimilarForTrack(track)
 
         playJob?.cancel()
         playJob = lifecycleScope.launch {
             try {
-                val stream = YouTubeExtractor.resolveAudioStream(track.id)
+                val stream = YouTubeExtractor.resolveAudioStream(track.id, preferAlternative = preferAlternative)
                 val updated = if (track.durationSeconds <= 0 && stream.durationSeconds > 0) {
                     track.copy(durationSeconds = stream.durationSeconds)
                 } else track
                 currentTrack = updated
                 currentStreamInfo = "${stream.codec} · ${stream.bitrateKbps}kbps"
                 PlaybackService.instance?.playStream(updated, stream)
-                if (store.recordPlay(updated) && activeTab == "insights") {
-                    renderActiveTab()
+                if (store.recordPlay(updated)) {
+                    if (activeTab == "home" || activeTab == "insights") renderActiveTab()
                 }
                 syncTrackMetaUI()
-                if (activeTab == "explore") renderActiveTab()
             } catch (e: Exception) {
                 currentStreamInfo = "ERROR"
                 syncTrackMetaUI()
                 toast("Playback error: ${e.message}")
             }
+        }
+    }
+
+    private fun handleExoPlaybackError(errMsg: String) {
+        val tr = currentTrack ?: return
+        if (retriedTrackId != tr.id) {
+            retriedTrackId = tr.id
+            YouTubeExtractor.invalidateStreamCache(tr.id)
+            currentStreamInfo = "RETRYING..."
+            syncTrackMetaUI()
+            playTrack(tr, keepQueue = true, preferAlternative = true)
+        } else {
+            currentStreamInfo = "ERROR"
+            syncTrackMetaUI()
+            toast("Stream error: $errMsg")
+        }
+    }
+
+    private fun fetchSimilarForTrack(track: Track) {
+        similarJob?.cancel()
+        loadingSimilar = true
+        similarTracks = emptyList()
+        if (::nowPlaying.isInitialized) nowPlaying.refreshRelatedView()
+        similarJob = lifecycleScope.launch {
+            try {
+                similarTracks = YouTubeExtractor.getSimilarTracks(track.id, 18)
+                if (selectedMood == null && similarTracks.isNotEmpty()) {
+                    homeMixTracks = similarTracks
+                }
+            } catch (_: Exception) {
+                similarTracks = emptyList()
+            } finally {
+                loadingSimilar = false
+                if (::nowPlaying.isInitialized) nowPlaying.refreshRelatedView()
+            }
+        }
+    }
+
+    private fun fetchLyrics(track: Track, overrideTitle: String? = null, overrideArtist: String? = null) {
+        currentLyrics = null
+        if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView()
+        lyricsJob?.cancel()
+        lyricsJob = lifecycleScope.launch {
+            currentLyrics = LyricsRepository.fetchLyrics(
+                overrideTitle ?: track.title,
+                overrideArtist ?: track.uploader,
+                track.durationSeconds
+            )
+            if (::nowPlaying.isInitialized) nowPlaying.refreshLyricsView()
         }
     }
 
@@ -1543,67 +2407,11 @@ class MainActivity : AppCompatActivity() {
         playNext()
     }
 
-    private fun fetchLyrics(track: Track, overrideTitle: String? = null, overrideArtist: String? = null) {
-        currentLyrics = null
-        activeLyricIdx = -1
-        stageLyricsBadge?.text = "LYRICS · SEARCHING..."
-        stageLyricsList?.removeAllViews()
-        lyricsJob?.cancel()
-        lyricsJob = lifecycleScope.launch {
-            val res = LyricsRepository.fetchLyrics(
-                overrideTitle ?: track.title,
-                overrideArtist ?: track.uploader,
-                track.durationSeconds
-            )
-            currentLyrics = res
-            renderStageLyrics()
-        }
-    }
-
-    private fun renderStageLyrics() {
-        val list = stageLyricsList ?: return
-        list.removeAllViews()
-        val res = currentLyrics
-        if (res == null || res.lines.isEmpty()) {
-            stageLyricsBadge?.text = "LYRICS · NOT FOUND"
-            list.addView(emptyHint("No lyrics matched automatically. Tap SEARCH LYRICS to edit title/artist."))
-            return
-        }
-        stageLyricsBadge?.text = "LYRICS · ${res.source}"
-        res.lines.forEachIndexed { idx, line ->
-            val tv = TextView(this).apply {
-                text = line.text
-                setTextColor(if (idx == activeLyricIdx) cText else cSub)
-                textSize = if (idx == activeLyricIdx) 16f else 14f
-                setTypeface(null, if (idx == activeLyricIdx) Typeface.BOLD else Typeface.NORMAL)
-                setPadding(dp(6), dp(6), dp(6), dp(6))
-                if (line.timeMs != null) {
-                    setOnClickListener {
-                        PlaybackService.instance?.getExoPlayer()?.seekTo(line.timeMs)
-                    }
-                }
-            }
-            list.addView(tv)
-        }
-    }
-
-    private fun syncActiveLyric(posMs: Long) {
-        val res = currentLyrics ?: return
-        if (!res.synced) return
-        var active = -1
-        for (i in res.lines.indices) {
-            val t = res.lines[i].timeMs ?: continue
-            if (t <= posMs) active = i else break
-        }
-        if (active == activeLyricIdx) return
-        activeLyricIdx = active
-        val list = stageLyricsList ?: return
-        for (i in 0 until list.childCount) {
-            val tv = list.getChildAt(i) as? TextView ?: continue
-            val isCur = i == active
-            tv.setTextColor(if (isCur) cAccent else cSub)
-            tv.setTypeface(null, if (isCur) Typeface.BOLD else Typeface.NORMAL)
-        }
+    private fun toggleFavoriteWithFeedback(track: Track) {
+        val liked = store.toggleFavorite(track)
+        syncTrackMetaUI()
+        toast(if (liked) "Saved to Favorites" else "Removed from Favorites")
+        if (activeTab == "library") renderActiveTab()
     }
 
     private fun sendAiPrompt(prompt: String) {
@@ -1626,177 +2434,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ── Dialogs ───────────────────────────────────────────────────────────
-    private fun showApiKeyDialog() {
-        val inp = EditText(this).apply {
-            hint = "AIzaSy..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(store.geminiApiKey)
-        }
-        val status = store.getMaskedApiKey()?.let { "Current: $it" } ?: "Not configured"
-        AlertDialog.Builder(this)
-            .setTitle("Gemini AI API Key")
-            .setMessage("$status\nStored locally on your device for Gemini 2.5 Flash.")
-            .setView(inp)
-            .setPositiveButton("Save") { _, _ ->
-                store.geminiApiKey = inp.text.toString().trim()
-                toast(if (store.geminiApiKey.isNotBlank()) "Gemini API key saved" else "API key cleared")
-                buildShell()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showCreatePlaylistDialog() {
-        val inp = EditText(this).apply { hint = "Playlist name..." }
-        AlertDialog.Builder(this)
-            .setTitle("New Playlist")
-            .setView(inp)
-            .setPositiveButton("Create") { _, _ ->
-                val name = inp.text.toString().trim()
-                if (name.isNotEmpty()) {
-                    store.createPlaylist(name)
-                    renderActiveTab()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showManualLyricsDialog() {
-        val tr = currentTrack ?: return
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
-        val tIn = EditText(this).apply { hint = "Song Title"; setText(tr.title) }
-        val aIn = EditText(this).apply { hint = "Artist (optional)"; setText(tr.uploader) }
-        box.addView(tIn)
-        box.addView(aIn)
-        AlertDialog.Builder(this)
-            .setTitle("Manual Lyrics Search")
-            .setView(box)
-            .setPositiveButton("Find") { _, _ ->
-                fetchLyrics(tr, tIn.text.toString().trim(), aIn.text.toString().trim())
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showTrackActionSheet(track: Track, onRemove: ((Track) -> Unit)?) {
-        val options = mutableListOf("Play Next", "Add to Queue", "Add to Playlist")
-        if (onRemove != null) options.add("Remove from List")
-        AlertDialog.Builder(this)
-            .setTitle(track.title)
-            .setItems(options.toTypedArray()) { _, which ->
-                when (options[which]) {
-                    "Play Next" -> {
-                        val pos = max(0, queueIndex + 1).coerceAtMost(queue.size)
-                        queue.add(pos, track)
-                        toast("Playing next: ${track.title}")
-                    }
-                    "Add to Queue" -> {
-                        queue.add(track)
-                        toast("Added to queue")
-                    }
-                    "Add to Playlist" -> showPlaylistPickerDialog(track)
-                    "Remove from List" -> onRemove?.invoke(track)
-                }
-            }
-            .show()
-    }
-
-    private fun showPlaylistPickerDialog(track: Track) {
-        val pls = store.getPlaylists()
-        if (pls.isEmpty()) {
-            toast("Create a playlist first in Lists tab")
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Add to Playlist")
-            .setItems(pls.map { "${it.name} (${it.tracks.size})" }.toTypedArray()) { _, idx ->
-                store.addTrackToPlaylist(pls[idx].id, track)
-                toast("Added to ${pls[idx].name}")
-            }
-            .show()
-    }
-
     private fun syncTrackMetaUI() {
         val tr = currentTrack
+        miniDockWrap.visibility = if (tr != null) View.VISIBLE else View.GONE
         miniTitle.text = tr?.title ?: "No Track Loaded"
-        miniArtist.text = if (tr != null) "${tr.uploader} · $currentStreamInfo" else "Search or pick a song"
+        miniArtist.text = if (tr != null) {
+            if (currentStreamInfo.isNotBlank()) "${tr.uploader} · $currentStreamInfo" else tr.uploader
+        } else ""
         val liked = tr != null && store.isFavorite(tr.id)
-        miniLikeBtn.text = if (liked) "♥" else "♡"
-        miniLikeBtn.setTextColor(if (liked) cAccent else cSub)
+        miniLikeIcon.setImageDrawable(
+            MobileUiKit.VectorIconDrawable(
+                if (liked) MobileUiKit.Icon.HEART_FILLED else MobileUiKit.Icon.HEART_OUTLINE,
+                if (liked) cAccent else cSub,
+                dp(20)
+            )
+        )
         ImageLoader.load(lifecycleScope, tr?.thumbnail, miniThumb)
-
-        stageTitle?.text = tr?.title ?: "No Track Loaded"
-        stageArtist?.text = tr?.uploader ?: "Select a track"
-        stageTelemetry?.text = currentStreamInfo.ifBlank { "LISTENING ROOM" }
-        stageLikeBtn?.text = if (liked) "♥" else "♡"
-        stageLikeBtn?.setTextColor(if (liked) cAccent else cSub)
-        stageCover?.let { ImageLoader.load(lifecycleScope, tr?.thumbnail, it) }
+        if (::nowPlaying.isInitialized) {
+            nowPlaying.syncMeta()
+            nowPlaying.refreshQueueList()
+        }
     }
 
-    // ── UI Helpers ────────────────────────────────────────────────────────
+    // ── Small UI Builders ─────────────────────────────────────────────────
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun spaceX(dpVal: Int) = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(dp(dpVal), 1)
-    }
-
+    private fun spaceX(dpVal: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(dpVal), 1) }
     private fun divider() = View(this).apply {
         setBackgroundColor(cBorder)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
     }
 
-    private fun boxDrawable(fill: Int, stroke: Int, radiusDp: Int) = GradientDrawable().apply {
-        setColor(fill)
-        setStroke(1, stroke)
-        cornerRadius = dp(radiusDp).toFloat()
-    }
-
-    private fun chipBtn(label: String, active: Boolean, onClick: () -> Unit) = TextView(this).apply {
+    private fun pillTabButton(label: String, active: Boolean, onClick: () -> Unit) = TextView(this).apply {
         text = label
-        textSize = 10f
-        typeface = Typeface.MONOSPACE
-        setTextColor(if (active) cAccent else cText)
-        background = boxDrawable(if (active) cElevated else cPanel, if (active) cAccent else cBorder, 5)
-        setPadding(dp(9), dp(6), dp(9), dp(6))
+        textSize = 12.5f
+        setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(if (active) (if (isLight) Color.WHITE else Color.parseColor("#0D0E10")) else cText)
+        background = MobileUiKit.pillDrawable(
+            this@MainActivity,
+            if (active) cText else cInset,
+            if (active) Color.TRANSPARENT else cBorder,
+            999
+        )
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        MobileUiKit.attachPressScale(this, 0.94f)
         setOnClickListener { onClick() }
     }
 
-    private fun primaryBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
+    private fun accentPill(label: String, onClick: () -> Unit) = TextView(this).apply {
         text = label
-        textSize = 11f
-        typeface = Typeface.MONOSPACE
-        setTypeface(typeface, Typeface.BOLD)
-        gravity = Gravity.CENTER
+        textSize = 12.5f
+        setTypeface(null, Typeface.BOLD)
         setTextColor(Color.WHITE)
-        background = boxDrawable(cAccent, cAccent, 5)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = MobileUiKit.pillDrawable(this@MainActivity, cAccent, Color.TRANSPARENT, 999)
+        setPadding(dp(15), dp(7), dp(15), dp(7))
+        MobileUiKit.attachPressScale(this, 0.94f)
         setOnClickListener { onClick() }
     }
 
     private fun emptyHint(msg: String) = TextView(this).apply {
         text = msg
         setTextColor(cSub)
-        textSize = 12.5f
+        textSize = 13.5f
         gravity = Gravity.CENTER
-        setPadding(dp(24), dp(36), dp(24), dp(36))
+        setPadding(dp(24), dp(36), dp(24), dp(24))
     }
 
     private fun simpleSeek(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-            if (fromUser) onChange(p)
+        override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+            if (fromUser) onChange(progress)
         }
         override fun onStartTrackingTouch(sb: SeekBar?) {}
         override fun onStopTrackingTouch(sb: SeekBar?) {}
     }
 
-    private fun fmtTime(sec: Int): String {
-        val s = max(0, sec)
-        return "${s / 60}:${String.format("%02d", s % 60)}"
-    }
-
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }
