@@ -5,14 +5,17 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
@@ -26,6 +29,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -34,6 +38,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -107,6 +112,60 @@ class MainActivity : AppCompatActivity() {
 
     // Fullscreen Now-Playing Controller
     private lateinit var nowPlaying: NowPlayingController
+
+    // File Import / Export launchers (Scoped Storage — zero runtime permissions required)
+    private var pendingImportMode: String = "json" // "json" | "m3u"
+    private var pendingExportContent: String = ""
+
+    private val importFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) handleImportedFileUri(uri, pendingImportMode)
+    }
+
+    private val exportFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
+        if (uri != null && pendingExportContent.isNotEmpty()) {
+            try {
+                contentResolver.openOutputStream(uri)?.use { os ->
+                    os.write(pendingExportContent.toByteArray(Charsets.UTF_8))
+                }
+                toast("Playlist exported successfully")
+            } catch (e: Exception) {
+                toast("Export failed: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Axis-locked wrapper around ViewPager2 inside vertical ScrollView so horizontal left/right
+     * swipes across the 3x3 Listen Again pages are smooth and never stolen by vertical scrolling.
+     */
+    private class HorizontalSwipeGuardLayout(context: Context) : FrameLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var startX = 0f
+        private var startY = 0f
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = ev.x
+                    startY = ev.y
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(ev.x - startX)
+                    val dy = abs(ev.y - startY)
+                    if (dx > touchSlop && dx > dy * 1.15f) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else if (dy > touchSlop && dy > dx * 1.3f) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+    }
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -295,13 +354,24 @@ class MainActivity : AppCompatActivity() {
             background = MobileUiKit.cardDrawable(this@MainActivity, Color.TRANSPARENT, Color.TRANSPARENT, 0)
             setOnClickListener { nowPlaying.open() }
         }
-        var miniDragY = 0f
+        var miniDownX = 0f
+        var miniDownY = 0f
+        val miniSlop = ViewConfiguration.get(this).scaledTouchSlop
         miniRow.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { miniDragY = ev.rawY; false }
+                MotionEvent.ACTION_DOWN -> {
+                    miniDownX = ev.rawX
+                    miniDownY = ev.rawY
+                    false
+                }
                 MotionEvent.ACTION_UP -> {
-                    if (ev.rawY - miniDragY < -dp(26)) {
+                    val dx = ev.rawX - miniDownX
+                    val dy = ev.rawY - miniDownY
+                    if (abs(dy) > miniSlop && dy < -dp(24) && abs(dy) > abs(dx) * 1.3f) {
                         nowPlaying.open()
+                        true
+                    } else if (abs(dx) > miniSlop && abs(dx) > dp(48) && abs(dx) > abs(dy) * 1.5f) {
+                        if (dx < 0) playNext() else playPrev()
                         true
                     } else false
                 }
@@ -740,7 +810,11 @@ class MainActivity : AppCompatActivity() {
                 })
             }
 
-            col.addView(pager)
+            val pagerGuard = HorizontalSwipeGuardLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, pagerHeight)
+                addView(pager, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            col.addView(pagerGuard)
             if (pages.size > 1) col.addView(dotsRow) else col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(12)) })
         }
 
@@ -888,6 +962,8 @@ class MainActivity : AppCompatActivity() {
         if (librarySubTab == "favorites" && favs.isNotEmpty()) {
             segRow.addView(accentPill("Play all") { playList(favs, 0) })
         } else if (librarySubTab == "playlists") {
+            segRow.addView(pillTabButton("Import", false) { showImportPlaylistSheet() })
+            segRow.addView(spaceX(6))
             segRow.addView(accentPill("+ New") { showCreatePlaylistSheet() })
         }
         wrap.addView(segRow)
@@ -906,7 +982,15 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(16), dp(4), dp(16), dp(20))
             }
             if (playlists.isEmpty()) {
-                col.addView(emptyHint("No playlists yet. Tap + New to create your first playlist."))
+                col.addView(emptyHint("No playlists yet. Create one or import from YouTube / JSON / M3U."))
+                val importCta = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                }
+                importCta.addView(pillTabButton("Import Playlist", false) { showImportPlaylistSheet() })
+                importCta.addView(spaceX(8))
+                importCta.addView(accentPill("+ New Playlist") { showCreatePlaylistSheet() })
+                col.addView(importCta)
             } else {
                 for (pl in playlists) {
                     val card = LinearLayout(this).apply {
@@ -1008,6 +1092,8 @@ class MainActivity : AppCompatActivity() {
         })
         hdr.addView(titleCol)
         if (pl.tracks.isNotEmpty()) {
+            hdr.addView(pillTabButton("Export", false) { showExportPlaylistSheet(pl) })
+            hdr.addView(spaceX(6))
             hdr.addView(accentPill("Play") { playList(pl.tracks, 0) })
         }
         wrap.addView(hdr)
@@ -2127,6 +2213,185 @@ class MainActivity : AppCompatActivity() {
                 }
             })
             col.addView(btnRow)
+        }.show()
+    }
+
+    private fun showImportPlaylistSheet() {
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "Import Playlist"
+                setTextColor(cText)
+                textSize = 19f
+                setTypeface(null, Typeface.BOLD)
+            })
+            col.addView(TextView(this).apply {
+                text = "Import directly from a YouTube playlist URL, or load a JSON / M3U backup from Resonance PC."
+                setTextColor(cSub)
+                textSize = 12.5f
+                setPadding(0, dp(4), 0, dp(12))
+            })
+
+            // 1. YouTube Playlist URL Import
+            val urlInput = EditText(this).apply {
+                hint = "https://youtube.com/playlist?list=..."
+                setHintTextColor(cSub)
+                setTextColor(cText)
+                textSize = 13.5f
+                isSingleLine = true
+                background = MobileUiKit.cardDrawable(this@MainActivity, cInset, cBorder, 12)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+            }
+            col.addView(urlInput)
+
+            val statusText = TextView(this).apply {
+                text = ""
+                setTextColor(cAccent)
+                textSize = 12f
+                visibility = View.GONE
+                setPadding(dp(4), dp(6), dp(4), 0)
+            }
+            col.addView(statusText)
+
+            val urlBtnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(10)
+                    bottomMargin = dp(14)
+                }
+            }
+            lateinit var importUrlBtn: TextView
+            importUrlBtn = accentPill("Import YouTube URL") {
+                val url = urlInput.text.toString().trim()
+                if (url.isEmpty()) {
+                    toast("Paste a YouTube playlist URL first")
+                    return@accentPill
+                }
+                importUrlBtn.isEnabled = false
+                importUrlBtn.alpha = 0.6f
+                statusText.visibility = View.VISIBLE
+                statusText.text = "Fetching tracks from YouTube playlist..."
+                lifecycleScope.launch {
+                    try {
+                        val imported = YouTubeExtractor.fetchYouTubePlaylist(url)
+                        val pl = store.createPlaylistWithTracks(imported.title, imported.tracks, "Imported from YouTube")
+                        toast("Imported \"${pl.name}\" (${pl.tracks.size} songs)")
+                        dialog.dismiss()
+                        activeTab = "library"
+                        librarySubTab = "playlists"
+                        openPlaylistId = pl.id
+                        renderActiveTab(animate = true)
+                    } catch (e: Exception) {
+                        statusText.text = e.message ?: "Could not import playlist"
+                        importUrlBtn.isEnabled = true
+                        importUrlBtn.alpha = 1f
+                    }
+                }
+            }
+            urlBtnRow.addView(importUrlBtn)
+            col.addView(urlBtnRow)
+
+            col.addView(divider())
+            col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(6)) })
+
+            // 2. Import JSON file (Resonance PC backup compatible)
+            col.addView(MobileUiKit.sheetActionRow(
+                this,
+                MobileUiKit.Icon.ADD_PLAYLIST,
+                "Import JSON backup (.json)",
+                "Compatible with Resonance PC exported playlists",
+                cText, cSub, cAccent
+            ) {
+                pendingImportMode = "json"
+                dialog.dismiss()
+                importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            })
+
+            // 3. Import M3U / M3U8 file
+            col.addView(MobileUiKit.sheetActionRow(
+                this,
+                MobileUiKit.Icon.LIBRARY,
+                "Import M3U playlist (.m3u / .m3u8)",
+                "Load standard M3U files with YouTube links",
+                cText, cSub, cText
+            ) {
+                pendingImportMode = "m3u"
+                dialog.dismiss()
+                importFileLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain", "*/*"))
+            })
+        }.show()
+    }
+
+    private fun handleImportedFileUri(uri: Uri, mode: String) {
+        try {
+            val fileName = getDisplayFileName(uri).substringBeforeLast(".").ifBlank { "Imported Playlist" }
+            val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: throw IllegalStateException("Unable to read selected file")
+
+            val effectiveMode = if (text.trimStart().startsWith("#EXTM3U") || mode == "m3u") "m3u" else "json"
+            if (effectiveMode == "m3u") {
+                val pl = store.importFromM3u(text, fileName)
+                toast("Imported \"${pl.name}\" (${pl.tracks.size} songs)")
+                activeTab = "library"
+                librarySubTab = "playlists"
+                openPlaylistId = pl.id
+                renderActiveTab(animate = true)
+            } else {
+                val imported = store.importFromJson(text, fileName)
+                val totalTracks = imported.sumOf { it.tracks.size }
+                toast("Imported ${imported.size} playlist(s) · $totalTracks songs")
+                activeTab = "library"
+                librarySubTab = "playlists"
+                openPlaylistId = imported.firstOrNull()?.id
+                renderActiveTab(animate = true)
+            }
+        } catch (e: Exception) {
+            toast("Import failed: ${e.message}")
+        }
+    }
+
+    private fun getDisplayFileName(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: "playlist"
+        } catch (_: Exception) {
+            "playlist"
+        }
+    }
+
+    private fun showExportPlaylistSheet(pl: Playlist) {
+        val safeName = pl.name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "playlist" }
+        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
+            col.addView(TextView(this).apply {
+                text = "Export \"${pl.name}\""
+                setTextColor(cText)
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(4), 0, dp(4), dp(10))
+            })
+            col.addView(MobileUiKit.sheetActionRow(
+                this,
+                MobileUiKit.Icon.ADD_PLAYLIST,
+                "Save as JSON (.json)",
+                "Can be imported directly into Resonance PC or Android",
+                cText, cSub, cAccent
+            ) {
+                pendingExportContent = store.exportPlaylistJson(pl)
+                dialog.dismiss()
+                exportFileLauncher.launch("$safeName.json")
+            })
+            col.addView(MobileUiKit.sheetActionRow(
+                this,
+                MobileUiKit.Icon.LIBRARY,
+                "Save as M3U (.m3u)",
+                "Universal playlist format with YouTube URLs",
+                cText, cSub, cText
+            ) {
+                pendingExportContent = store.exportPlaylistM3u(pl)
+                dialog.dismiss()
+                exportFileLauncher.launch("$safeName.m3u")
+            })
         }.show()
     }
 
