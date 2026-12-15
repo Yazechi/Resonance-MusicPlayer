@@ -28,6 +28,55 @@ class LocalStore(context: Context) {
         get() = prefs.getBoolean("light_theme", false)
         set(value) = prefs.edit().putBoolean("light_theme", value).apply()
 
+    fun getRecentSearches(): MutableList<String> {
+        val raw = prefs.getString("recent_searches", "") ?: ""
+        if (raw.isBlank()) return mutableListOf()
+        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+    }
+
+    fun addRecentSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        val list = getRecentSearches()
+        list.removeAll { it.equals(q, ignoreCase = true) }
+        list.add(0, q)
+        prefs.edit().putString("recent_searches", list.take(10).joinToString("\n")).apply()
+    }
+
+    fun clearRecentSearches() {
+        prefs.edit().remove("recent_searches").apply()
+    }
+
+    /**
+     * Returns strictly deduplicated recently played tracks (most recent first),
+     * deduplicated by both track ID and normalized title+uploader so duplicates
+     * never appear across the 3x3 Home carousel pages.
+     */
+    fun getUniqueRecentTracks(limit: Int = 27): List<Track> {
+        val out = mutableListOf<Track>()
+        val seenIds = mutableSetOf<String>()
+        val seenKeys = mutableSetOf<String>()
+        for (h in getHistory()) {
+            val id = h.id.trim()
+            val normKey = "${h.title.trim().lowercase()}|${h.uploader.trim().lowercase()}"
+            if (id.isBlank()) continue
+            if (!seenIds.add(id)) continue
+            if (!seenKeys.add(normKey)) continue
+            out.add(
+                Track(
+                    id = id,
+                    title = h.title,
+                    uploader = h.uploader,
+                    duration = if (h.durationSeconds > 0) "${h.durationSeconds / 60}:${String.format("%02d", h.durationSeconds % 60)}" else "",
+                    durationSeconds = h.durationSeconds,
+                    thumbnail = h.thumbnail.ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
+                )
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
     fun getMaskedApiKey(): String? {
         val k = geminiApiKey.trim()
         if (k.isEmpty()) return null
