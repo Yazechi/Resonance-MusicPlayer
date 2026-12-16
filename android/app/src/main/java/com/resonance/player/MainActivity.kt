@@ -793,9 +793,16 @@ class MainActivity : AppCompatActivity() {
                 bpm = nowPlaying.getCurrentBpm()
             )
         }
+        override fun getActiveSonicFlow(): String = featureStore.queueFlowMode
+
         override fun onApplySonicFlow(mode: String) {
-            if (queue.size <= 2) {
-                toast("Add at least 3 tracks to sequence by Sonic Flow")
+            featureStore.queueFlowMode = mode
+            if (mode == "default") {
+                toast("Queue flow set to Default")
+                return
+            }
+            if (queue.size < 2) {
+                toast("Flow saved — add 2+ tracks to sequence")
                 return
             }
             val ordered = SmartMixEngine.sequenceByFlow(
@@ -812,10 +819,10 @@ class MainActivity : AppCompatActivity() {
                 if (idx >= 0) queueIndex = idx
             }
             val label = when (mode) {
-                "arc" -> "Sonic Arc"
+                "arc" -> "Energy Arc"
                 "warmup" -> "Warm-Up"
                 "winddown" -> "Wind-Down"
-                else -> "Sonic Neighbors"
+                else -> "Similar Vibe"
             }
             toast("Queue sequenced: $label")
         }

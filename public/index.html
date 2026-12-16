@@ -2514,7 +2514,7 @@
         position: fixed;
         right: 16px;
         bottom: calc(var(--dock-h) + 10px);
-        width: 400px;
+        width: 432px;
         max-width: calc(100vw - 24px);
         max-height: calc(100vh - var(--dock-h) - 24px);
         overflow-y: auto;
@@ -2697,9 +2697,9 @@
 
       .eq-bands-grid {
         display: grid;
-        grid-template-columns: repeat(5, 1fr);
-        gap: 8px;
-        padding: 10px 8px;
+        grid-template-columns: repeat(10, 1fr);
+        gap: 2px;
+        padding: 10px 6px;
         background: var(--bg-inset);
         border: 1px solid var(--border-subtle);
         border-radius: var(--r-sm);
@@ -2709,32 +2709,33 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
+        min-width: 0;
       }
 
       .eq-db {
         font-family: var(--font-mono);
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 9px;
         color: var(--text-secondary);
       }
 
       .eq-vslider-wrap {
         height: 82px;
-        width: 24px;
+        width: 22px;
         display: flex;
         align-items: center;
         justify-content: center;
       }
 
       .eq-vslider {
-        width: 78px;
+        width: 76px;
         transform: rotate(-90deg);
       }
 
       .eq-freq {
         font-family: var(--font-mono);
-        font-size: 10px;
+        font-size: 8.5px;
         color: var(--text-muted);
       }
 
@@ -3384,13 +3385,196 @@
         font-size: 11.5px;
         color: var(--text-secondary);
         cursor: pointer;
-        transition: border-color 140ms ease, color 140ms ease;
+        transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
       }
 
       .dsp-switch-card.on {
         border-color: var(--accent-primary);
         background: var(--accent-soft);
         color: var(--text-primary);
+      }
+
+      .dsp-fx-box {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 8px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-sm);
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+
+      .dsp-fx-box.on {
+        border-color: var(--accent-primary);
+        background: var(--accent-soft);
+      }
+
+      .dsp-fx-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        cursor: pointer;
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: var(--text-secondary);
+        font-size: 11.5px;
+        font-weight: 500;
+        text-align: left;
+      }
+
+      .dsp-fx-box.on .dsp-fx-head {
+        color: var(--text-primary);
+      }
+
+      .dsp-fx-sub {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .dsp-preset-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 24px;
+        padding: 0 7px;
+        border-radius: var(--r-sm);
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-family: var(--font-mono);
+        font-size: 10px;
+      }
+
+      .dsp-preset-chip:hover {
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+      }
+
+      .dsp-preset-del {
+        color: var(--text-muted);
+        cursor: pointer;
+        padding: 0 2px;
+      }
+
+      .dsp-preset-del:hover {
+        color: var(--danger);
+      }
+
+      /* Custom Studio Hardware Dropdown (Sonic Flow Sequencer) */
+      .flow-dropdown {
+        position: relative;
+        display: inline-flex;
+      }
+
+      .flow-trigger {
+        height: 24px;
+        padding: 0 8px;
+        border-radius: var(--r-sm);
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-family: var(--font-mono);
+        font-size: 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+      }
+
+      .flow-trigger:hover {
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+      }
+
+      .flow-trigger.active {
+        background: var(--accent-soft);
+        border-color: var(--accent-primary);
+        color: var(--accent-primary);
+      }
+
+      .flow-menu {
+        position: absolute;
+        top: calc(100% + 5px);
+        right: 0;
+        min-width: 210px;
+        padding: 5px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--r-md);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        display: none;
+        flex-direction: column;
+        gap: 2px;
+        z-index: 120;
+      }
+
+      .flow-dropdown.open .flow-menu {
+        display: flex;
+      }
+
+      .flow-opt {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: var(--r-sm);
+        background: transparent;
+        border: 1px solid transparent;
+        text-align: left;
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+
+      .flow-opt:hover {
+        background: var(--bg-elevated);
+      }
+
+      .flow-opt.active {
+        background: var(--accent-soft);
+        border-color: var(--accent-primary);
+      }
+
+      .flow-opt-main {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+      }
+
+      .flow-opt-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .flow-opt-sub {
+        font-family: var(--font-mono);
+        font-size: 9.5px;
+        color: var(--text-muted);
+      }
+
+      .flow-opt-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent-primary);
+        opacity: 0;
+        flex-shrink: 0;
+      }
+
+      .flow-opt.active .flow-opt-dot {
+        opacity: 1;
       }
 
       .hw-select {
@@ -3403,6 +3587,16 @@
         color: var(--text-primary);
         font-family: var(--font-mono);
         font-size: 11.5px;
+        color-scheme: dark;
+      }
+
+      [data-theme="light"] .hw-select {
+        color-scheme: light;
+      }
+
+      .hw-select option {
+        background: var(--bg-surface);
+        color: var(--text-primary);
       }
 
       .hw-select:focus {
@@ -3591,13 +3785,25 @@
       /* Lyric Card Designer Modal */
       .card-modal-grid {
         display: grid;
-        grid-template-columns: 1fr 270px;
+        grid-template-columns: minmax(0, 1.2fr) 295px;
         gap: 16px;
         padding: 16px;
+        max-height: calc(88vh - 54px);
+        overflow-y: auto;
+      }
+
+      .card-controls-col {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+        max-height: 640px;
+        overflow-y: auto;
+        padding-right: 4px;
       }
 
       .card-lines-picker {
-        max-height: 250px;
+        max-height: 155px;
         overflow-y: auto;
         display: flex;
         flex-direction: column;
@@ -3609,10 +3815,10 @@
       }
 
       .card-line-opt {
-        padding: 6px 8px;
+        padding: 5px 8px;
         border-radius: 3px;
         text-align: left;
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--text-secondary);
         border: 1px solid transparent;
       }
@@ -3628,13 +3834,47 @@
         color: var(--text-primary);
       }
 
+      .card-swatch-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .card-swatch {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 2px solid transparent;
+        cursor: pointer;
+        padding: 0;
+      }
+
+      .card-swatch.active {
+        border-color: var(--text-primary);
+        transform: scale(1.12);
+      }
+
+      .card-toggle-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+
       #lyricCardPreview {
         width: 100%;
-        aspect-ratio: 4 / 5;
+        max-height: 460px;
+        object-fit: contain;
         border-radius: var(--r-md);
         border: 1px solid var(--border-strong);
         background: #0D0E10;
         display: block;
+      }
+
+      @media (max-width: 780px) {
+        .card-modal-grid {
+          grid-template-columns: 1fr;
+        }
       }
 
       .toast-undo-btn {
@@ -4084,13 +4324,20 @@
                     <button id="plDetailQueueBtn" class="keycap-btn"><i class="ph ph-queue"></i> Queue</button>
                     <button id="plDetailShuffleBtn" class="keycap-btn" title="Vault Digger anti-repeat shuffle"><i class="ph ph-shuffle"></i> Shuffle</button>
                     <button id="plHighlightsBtn" class="keycap-btn" title="Play 20-second highlight reel across tracks"><i class="ph ph-lightning"></i> Highlights 20s</button>
-                    <select id="plFlowSelect" class="hw-select" style="width:auto;height:28px;" title="Sonic Flow Sequencer">
-                      <option value="">Flow Sort...</option>
-                      <option value="arc">Energy Arc</option>
-                      <option value="warmup">Warm-Up (Chill &rarr; Peak)</option>
-                      <option value="winddown">Wind-Down (Peak &rarr; Chill)</option>
-                      <option value="similar">Sounds Like Current</option>
-                    </select>
+                    <div id="plFlowDropdown" class="flow-dropdown">
+                      <button id="plFlowTrigger" type="button" class="flow-trigger" style="height:28px;font-size:11px;padding:0 10px;" title="Sonic Flow Sequencer">
+                        <i class="ph ph-waveform"></i>
+                        <span id="plFlowLabel">Flow Sort</span>
+                        <i class="ph ph-caret-down" style="font-size:9px;"></i>
+                      </button>
+                      <div class="flow-menu" role="menu">
+                        <button type="button" class="flow-opt active" data-pl-flow="default"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-list-numbers"></i> Default Order</span><span class="flow-opt-sub">Original playlist order</span></div><span class="flow-opt-dot"></span></button>
+                        <button type="button" class="flow-opt" data-pl-flow="arc"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-chart-line-up"></i> Energy Arc</span><span class="flow-opt-sub">Chill &rarr; Peak &rarr; Cool-down</span></div><span class="flow-opt-dot"></span></button>
+                        <button type="button" class="flow-opt" data-pl-flow="warmup"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-trend-up"></i> Warm-Up</span><span class="flow-opt-sub">Build slowly to peak energy</span></div><span class="flow-opt-dot"></span></button>
+                        <button type="button" class="flow-opt" data-pl-flow="winddown"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-trend-down"></i> Wind-Down</span><span class="flow-opt-sub">High energy &rarr; mellow finish</span></div><span class="flow-opt-dot"></span></button>
+                        <button type="button" class="flow-opt" data-pl-flow="similar"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-sparkle"></i> Sounds Like Current</span><span class="flow-opt-sub">Smooth nearest-vibe chain</span></div><span class="flow-opt-dot"></span></button>
+                      </div>
+                    </div>
                     <button id="plDetailExportJson" class="keycap-btn"><i class="ph ph-download-simple"></i> JSON</button>
                     <button id="plDetailExportM3u" class="keycap-btn"><i class="ph ph-file-audio"></i> M3U</button>
                     <button id="plDetailDeleteBtn" class="keycap-btn"><i class="ph ph-trash"></i> Delete</button>
@@ -4217,13 +4464,20 @@
               <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-left:auto;">
                 <button id="vaultDiggerToggleBtn" class="eq-chip active" style="height:24px;font-size:10px;padding:0 6px;" title="Vault Digger: anti-repeat artist shuffle weighted to forgotten tracks">Vault</button>
                 <button id="queueHighlightsBtn" class="keycap-btn" style="height:24px;padding:0 6px;font-size:10.5px;" title="Highlights Reel (20s preview per track)"><i class="ph ph-lightning"></i></button>
-                <select id="queueFlowSelect" class="hw-select" style="width:92px;height:24px;font-size:10px;padding:0 4px;" title="Sonic Flow Sort">
-                  <option value="">Flow...</option>
-                  <option value="arc">Energy Arc</option>
-                  <option value="warmup">Warm-Up</option>
-                  <option value="winddown">Wind-Down</option>
-                  <option value="similar">Similar</option>
-                </select>
+                <div id="queueFlowDropdown" class="flow-dropdown">
+                  <button id="queueFlowTrigger" type="button" class="flow-trigger" title="Sonic Flow Sort">
+                    <i class="ph ph-waveform"></i>
+                    <span id="queueFlowLabel">Flow</span>
+                    <i class="ph ph-caret-down" style="font-size:9px;"></i>
+                  </button>
+                  <div class="flow-menu" role="menu">
+                    <button type="button" class="flow-opt active" data-queue-flow="default"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-list-numbers"></i> Default</span><span class="flow-opt-sub">Original queue order</span></div><span class="flow-opt-dot"></span></button>
+                    <button type="button" class="flow-opt" data-queue-flow="arc"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-chart-line-up"></i> Energy Arc</span><span class="flow-opt-sub">Chill &rarr; Peak &rarr; Cool-down</span></div><span class="flow-opt-dot"></span></button>
+                    <button type="button" class="flow-opt" data-queue-flow="warmup"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-trend-up"></i> Warm-Up</span><span class="flow-opt-sub">Low &rarr; High intensity</span></div><span class="flow-opt-dot"></span></button>
+                    <button type="button" class="flow-opt" data-queue-flow="winddown"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-trend-down"></i> Wind-Down</span><span class="flow-opt-sub">High &rarr; Mellow finish</span></div><span class="flow-opt-dot"></span></button>
+                    <button type="button" class="flow-opt" data-queue-flow="similar"><div class="flow-opt-main"><span class="flow-opt-title"><i class="ph ph-sparkle"></i> Similar Vibe</span><span class="flow-opt-sub">Nearest sonic match chain</span></div><span class="flow-opt-dot"></span></button>
+                  </div>
+                </div>
                 <button id="shuffleQueueBtn" class="keycap-btn" style="height:24px;padding:0 6px;" title="Shuffle Queue">
                   <i class="ph ph-shuffle"></i>
                 </button>
@@ -4473,30 +4727,143 @@
         <div class="studio-sec">
           <div class="studio-sec-head">
             <span>Pro Studio DSP Rack</span>
-            <label class="hw-switch-label">
-              <span class="mono" style="font-size:10px;">Loudnorm</span>
-              <button id="loudnormToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
-            </label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <label class="hw-switch-label">
+                <span class="mono" style="font-size:10px;">Loudnorm</span>
+                <button id="loudnormToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
+              </label>
+              <button id="resetDspRackBtn" type="button" class="keycap-btn" style="height:20px;font-size:9.5px;padding:0 6px;">Reset Rack</button>
+            </div>
           </div>
+
+          <!-- Global Studio DSP Presets -->
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div class="chip-row" id="studioQuickPresets">
+              <button type="button" class="eq-chip" data-rack-preset="reference">Flat Ref</button>
+              <button type="button" class="eq-chip" data-rack-preset="vocal-air">Vocal Air</button>
+              <button type="button" class="eq-chip" data-rack-preset="club-sub">Club Sub</button>
+              <button type="button" class="eq-chip" data-rack-preset="warm-vinyl">Warm Vinyl</button>
+              <button type="button" class="eq-chip" data-rack-preset="concert-3d">Concert 3D</button>
+            </div>
+            <div id="userDspPresetsRow" class="chip-row"></div>
+            <form id="saveDspPresetForm" style="display:flex;gap:5px;">
+              <input id="dspPresetNameInput" class="hw-input" style="height:24px;font-size:11px;flex:1;" placeholder="Save current rack as preset..." maxlength="40" />
+              <button type="submit" class="keycap-btn" style="height:24px;font-size:10px;padding:0 8px;"><i class="ph ph-floppy-disk"></i> Save</button>
+            </form>
+          </div>
+
+          <!-- Spatial & FX Modules with Real-Time Intensity Sliders -->
           <div class="dsp-rack-grid">
-            <button type="button" id="dspCrossfeedBtn" class="dsp-switch-card" data-dsp-key="crossfeed">
-              <span>Crossfeed</span><span class="mono" style="font-size:9.5px;">OFF</span>
+            <div id="dspCrossfeedBox" class="dsp-fx-box">
+              <button type="button" id="dspCrossfeedBtn" class="dsp-fx-head" data-dsp-key="crossfeed">
+                <span>BS2B Crossfeed</span><span class="mono" style="font-size:9.5px;">OFF</span>
+              </button>
+              <div class="dsp-fx-sub">
+                <input id="crossfeedStrengthSlider" class="hw-slider" type="range" min="10" max="100" step="5" value="55" style="flex:1;" aria-label="Crossfeed Strength" />
+                <span id="crossfeedStrengthVal" class="mono" style="font-size:9.5px;min-width:28px;text-align:right;color:var(--text-muted);">55%</span>
+              </div>
+            </div>
+            <div id="dspVocalBox" class="dsp-fx-box">
+              <button type="button" id="dspVocalBtn" class="dsp-fx-head" data-dsp-key="vocalReduction">
+                <span>Vocal Cut</span><span class="mono" style="font-size:9.5px;">OFF</span>
+              </button>
+              <div class="dsp-fx-sub">
+                <input id="vocalCutStrengthSlider" class="hw-slider" type="range" min="20" max="100" step="5" value="85" style="flex:1;" aria-label="Vocal Cut Strength" />
+                <span id="vocalCutStrengthVal" class="mono" style="font-size:9.5px;min-width:28px;text-align:right;color:var(--text-muted);">85%</span>
+              </div>
+            </div>
+            <div id="dspLofiBox" class="dsp-fx-box">
+              <button type="button" id="dspLofiBtn" class="dsp-fx-head" data-dsp-key="lofiCassette">
+                <span>Lo-Fi Tape</span><span class="mono" style="font-size:9.5px;">OFF</span>
+              </button>
+              <div class="dsp-fx-sub">
+                <input id="lofiGritSlider" class="hw-slider" type="range" min="10" max="100" step="5" value="55" style="flex:1;" aria-label="Lo-Fi Grit" />
+                <span id="lofiGritVal" class="mono" style="font-size:9.5px;min-width:28px;text-align:right;color:var(--text-muted);">55%</span>
+              </div>
+            </div>
+            <div id="dspOrbitBox" class="dsp-fx-box">
+              <button type="button" id="dspOrbitBtn" class="dsp-fx-head" data-dsp-key="orbit8d">
+                <span>8D Orbit</span><span class="mono" style="font-size:9.5px;">OFF</span>
+              </button>
+              <div class="dsp-fx-sub">
+                <input id="orbitSpeedSlider" class="hw-slider" type="range" min="0.05" max="0.60" step="0.01" value="0.22" style="flex:1;" aria-label="8D Orbit Speed" />
+                <span id="orbitSpeedVal" class="mono" style="font-size:9.5px;min-width:34px;text-align:right;color:var(--text-muted);">0.22Hz</span>
+              </div>
+            </div>
+            <button type="button" id="dspHaasBtn" class="dsp-switch-card" data-dsp-key="haasWidener">
+              <span>Haas Spatial</span><span class="mono" style="font-size:9.5px;">OFF</span>
             </button>
-            <button type="button" id="dspVocalBtn" class="dsp-switch-card" data-dsp-key="vocalReduction">
-              <span>Vocal Cut</span><span class="mono" style="font-size:9.5px;">OFF</span>
+            <button type="button" id="dspMonoBtn" class="dsp-switch-card" data-dsp-key="monoDownmix">
+              <span>Mono Sum</span><span class="mono" style="font-size:9.5px;">OFF</span>
             </button>
-            <button type="button" id="dspLofiBtn" class="dsp-switch-card" data-dsp-key="lofiCassette">
-              <span>Lo-Fi Tape</span><span class="mono" style="font-size:9.5px;">OFF</span>
-            </button>
-            <button type="button" id="dspOrbitBtn" class="dsp-switch-card" data-dsp-key="orbit8d">
-              <span>8D Orbit</span><span class="mono" style="font-size:9.5px;">OFF</span>
-            </button>
+          </div>
+
+          <!-- Tone Shapers, Dynamics & Master Stage -->
+          <div class="studio-param-grid">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>SUB-BASS</span>
+                  <span id="subBassReadout" class="studio-param-val">0%</span>
+                </div>
+                <input id="subBassSlider" class="hw-slider" type="range" min="0" max="100" step="2" value="0" style="width:100%;" aria-label="Sub-Bass Enhancer" />
+              </div>
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>VOCAL AIR</span>
+                  <span id="vocalPresenceReadout" class="studio-param-val">0%</span>
+                </div>
+                <input id="vocalPresenceSlider" class="hw-slider" type="range" min="0" max="100" step="2" value="0" style="width:100%;" aria-label="Vocal Presence Boost" />
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>TUBE WARMTH</span>
+                  <span id="tubeWarmthReadout" class="studio-param-val">0%</span>
+                </div>
+                <input id="tubeWarmthSlider" class="hw-slider" type="range" min="0" max="100" step="2" value="0" style="width:100%;" aria-label="Tube Warmth" />
+              </div>
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>COMPRESSOR</span>
+                  <span id="compressorReadout" class="studio-param-val">0%</span>
+                </div>
+                <input id="compressorSlider" class="hw-slider" type="range" min="0" max="100" step="2" value="0" style="width:100%;" aria-label="Compressor Punch" />
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>STEREO WIDTH</span>
+                  <span id="stereoWidthReadout" class="studio-param-val">100%</span>
+                </div>
+                <input id="stereoWidthSlider" class="hw-slider" type="range" min="0" max="200" step="5" value="100" style="width:100%;" aria-label="Stereo Width" />
+              </div>
+              <div class="studio-param-row">
+                <div class="studio-param-top">
+                  <span>PREAMP GAIN</span>
+                  <span id="preampReadout" class="studio-param-val">0.0 dB</span>
+                </div>
+                <input id="preampSlider" class="hw-slider" type="range" min="-12" max="12" step="0.5" value="0" style="width:100%;" aria-label="Master Preamp Gain" />
+              </div>
+            </div>
+
+            <div class="studio-param-row">
+              <div class="studio-param-top">
+                <span>STEREO BALANCE (L / R)</span>
+                <span id="balanceReadout" class="studio-param-val">CENTER</span>
+              </div>
+              <input id="balanceSlider" class="hw-slider" type="range" min="-1" max="1" step="0.05" value="0" style="width:100%;" aria-label="Stereo Balance" />
+            </div>
           </div>
         </div>
 
         <div class="studio-sec">
           <div class="studio-sec-head">
-            <span>5-Band Parametric EQ</span>
+            <span>10-Band Parametric EQ</span>
             <div style="display:flex;gap:5px;">
               <button id="saveCustomEqBtn" class="keycap-btn" style="height:22px;font-size:10px;">Save Custom</button>
               <button id="resetEqBtn" class="keycap-btn" style="height:22px;font-size:10px;">Flat</button>
@@ -4993,7 +5360,7 @@
          SHAREABLE LYRIC CARD DESIGNER MODAL (#lyricCardModal)
     ================================================================ -->
     <div id="lyricCardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Shareable Lyric Card Designer">
-      <div class="modal-card" style="max-width:700px;">
+      <div class="modal-card" style="max-width:860px;">
         <div class="cmd-input-row" style="justify-content:space-between;">
           <div style="display:flex;align-items:center;gap:8px;">
             <i class="ph ph-image" style="color:var(--accent-primary);font-size:17px;"></i>
@@ -5002,33 +5369,134 @@
           <button id="closeLyricCardBtn" class="keycap-btn" style="height:24px;" aria-label="Close"><i class="ph ph-x"></i></button>
         </div>
         <div class="card-modal-grid">
-          <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
+          <div class="card-controls-col">
             <div style="display:flex;align-items:center;justify-content:space-between;">
-              <span class="mono" style="font-size:10px;color:var(--text-muted);letter-spacing:0.08em;">SELECT 1–4 LYRIC LINES</span>
-              <span id="cardPickedCount" class="mono" style="font-size:10.5px;color:var(--accent-primary);">0 / 4</span>
+              <span class="mono" style="font-size:10px;color:var(--text-muted);letter-spacing:0.08em;">SELECT UP TO 6 LYRIC LINES</span>
+              <span id="cardPickedCount" class="mono" style="font-size:10.5px;color:var(--accent-primary);">0 / 6</span>
             </div>
             <div id="cardLinesPicker" class="card-lines-picker"></div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <span class="mono" style="font-size:10px;color:var(--text-muted);">CARD THEME</span>
+
+            <div class="studio-param-row">
+              <div class="studio-param-top">
+                <span>CUSTOM QUOTE TEXT (OPTIONAL OVERRIDE)</span>
+                <button id="cardClearCustomTextBtn" type="button" class="link-arrow" style="font-size:10px;">Clear</button>
+              </div>
+              <textarea id="cardCustomText" class="hw-input" rows="2" style="height:auto;padding:6px 8px;resize:vertical;font-size:12px;" placeholder="Leave empty to use selected lines, or edit/type custom lyrics..."></textarea>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <span class="mono" style="font-size:10px;color:var(--text-muted);">ASPECT RATIO</span>
+              <div class="chip-row" id="cardRatioChips">
+                <button type="button" class="eq-chip active" data-card-ratio="4:5">4:5 Portrait</button>
+                <button type="button" class="eq-chip" data-card-ratio="1:1">1:1 Square</button>
+                <button type="button" class="eq-chip" data-card-ratio="9:16">9:16 Story</button>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <span class="mono" style="font-size:10px;color:var(--text-muted);">CARD THEME &amp; BACKGROUND</span>
               <div class="chip-row" id="cardThemeChips">
                 <button type="button" class="eq-chip active" data-card-theme="obsidian">Obsidian</button>
                 <button type="button" class="eq-chip" data-card-theme="signal">Signal</button>
                 <button type="button" class="eq-chip" data-card-theme="archival">Archival</button>
+                <button type="button" class="eq-chip" data-card-theme="midnight">Midnight</button>
+                <button type="button" class="eq-chip" data-card-theme="emerald">Emerald</button>
+                <button type="button" class="eq-chip" data-card-theme="rose">Rose Noir</button>
+                <button type="button" class="eq-chip" data-card-theme="artblur">Art Blur</button>
+                <button type="button" class="eq-chip" data-card-theme="artgrad">Vinyl Grad</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+                <label class="keycap-btn" style="height:24px;font-size:10.5px;cursor:pointer;">
+                  <i class="ph ph-upload-simple"></i> Custom BG Image
+                  <input id="cardBgUploadInput" type="file" accept="image/*" style="display:none;" />
+                </label>
+                <button id="cardClearBgBtn" type="button" class="keycap-btn" style="height:24px;font-size:10px;display:none;">Clear BG</button>
+                <div style="display:flex;align-items:center;gap:5px;flex:1;margin-left:4px;">
+                  <span class="mono" style="font-size:9.5px;color:var(--text-muted);">BLUR</span>
+                  <input id="cardBlurSlider" class="hw-slider" type="range" min="0" max="40" step="2" value="18" style="flex:1;" aria-label="Background Blur" />
+                  <span class="mono" style="font-size:9.5px;color:var(--text-muted);">DIM</span>
+                  <input id="cardDimSlider" class="hw-slider" type="range" min="15" max="85" step="5" value="55" style="flex:1;" aria-label="Background Dim" />
+                </div>
               </div>
             </div>
-            <label class="hw-switch-label" style="font-size:11.5px;">
-              <button id="cardIncludeRomToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
-              <span>Include offline romanization on card</span>
-            </label>
-            <div style="display:flex;gap:8px;margin-top:auto;">
-              <button id="downloadLyricCardBtn" type="button" class="keycap-btn primary" style="flex:1;height:34px;font-size:12.5px;">
-                <i class="ph ph-download-simple"></i> Download Hi-Res PNG
-              </button>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div style="display:flex;flex-direction:column;gap:5px;">
+                <span class="mono" style="font-size:10px;color:var(--text-muted);">ACCENT COLOR</span>
+                <div class="card-swatch-row" id="cardAccentSwatches">
+                  <button type="button" class="card-swatch active" data-card-accent="" style="background:linear-gradient(135deg,#FF4F17,#F59E0B);" title="Theme Auto"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#FF4F17" style="background:#FF4F17;"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#06B6D4" style="background:#06B6D4;"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#10B981" style="background:#10B981;"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#A855F7" style="background:#A855F7;"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#F43F5E" style="background:#F43F5E;"></button>
+                  <input id="cardAccentPicker" type="color" value="#FF4F17" style="width:24px;height:24px;border:1px solid var(--border-subtle);border-radius:4px;background:transparent;cursor:pointer;" title="Custom Accent Color" />
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;">
+                <span class="mono" style="font-size:10px;color:var(--text-muted);">TYPOGRAPHY &amp; ALIGN</span>
+                <div class="chip-row" id="cardFontChips">
+                  <button type="button" class="eq-chip active" data-card-font="display">Display</button>
+                  <button type="button" class="eq-chip" data-card-font="serif">Serif</button>
+                  <button type="button" class="eq-chip" data-card-font="mono">Mono</button>
+                  <button type="button" class="eq-chip" data-card-font="sans">Clean</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <div class="chip-row" id="cardAlignChips">
+                    <button type="button" class="eq-chip active" data-card-align="left" title="Align Left"><i class="ph ph-text-align-left"></i></button>
+                    <button type="button" class="eq-chip" data-card-align="center" title="Align Center"><i class="ph ph-text-align-center"></i></button>
+                    <button type="button" class="eq-chip" data-card-align="right" title="Align Right"><i class="ph ph-text-align-right"></i></button>
+                  </div>
+                  <input id="cardFontSizeSlider" class="hw-slider" type="range" min="34" max="68" step="2" value="48" style="flex:1;" aria-label="Lyric Font Size" />
+                  <span id="cardFontSizeVal" class="mono" style="font-size:9.5px;color:var(--text-muted);min-width:26px;">48px</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-toggle-grid">
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardIncludeRomToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
+                <span>Romanization</span>
+              </label>
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardShowArtToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                <span>Album Artwork</span>
+              </label>
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardShowBpmToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                <span>BPM / Badge</span>
+              </label>
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardShowBrandToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                <span>Studio Footer</span>
+              </label>
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardShowGridToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                <span>Chassis Frame</span>
+              </label>
+              <label class="hw-switch-label" style="font-size:11px;">
+                <button id="cardShowQuoteToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                <span>Quote Accent</span>
+              </label>
+            </div>
+
+            <div class="studio-param-row">
+              <span class="mono" style="font-size:9.5px;color:var(--text-muted);">CUSTOM FOOTER NOTE / SIGNATURE</span>
+              <input id="cardCustomNoteInput" class="hw-input" style="height:26px;font-size:11.5px;" placeholder="e.g. Late night listening · @yourhandle" maxlength="48" />
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px;align-items:center;">
+
+          <div style="display:flex;flex-direction:column;gap:8px;align-items:center;">
             <canvas id="lyricCardPreview" width="1080" height="1350"></canvas>
-            <span class="mono" style="font-size:10px;color:var(--text-muted);">1080 &times; 1350 · STUDIO HARDWARE PRINT</span>
+            <span id="cardDimBadge" class="mono" style="font-size:10px;color:var(--text-muted);">1080 &times; 1350 · STUDIO HARDWARE PRINT</span>
+            <div style="display:flex;gap:8px;width:100%;">
+              <button id="copyLyricCardBtn" type="button" class="keycap-btn" style="flex:1;height:34px;font-size:12px;">
+                <i class="ph ph-copy"></i> Copy PNG
+              </button>
+              <button id="downloadLyricCardBtn" type="button" class="keycap-btn primary" style="flex:1.2;height:34px;font-size:12px;">
+                <i class="ph ph-download-simple"></i> Download PNG
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -5049,16 +5517,70 @@
         const $ = (id) => document.getElementById(id);
         const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-        const EQ_BAND_FREQS = [60, 230, 910, 3600, 12000];
-        const EQ_BAND_LABELS = ["60Hz", "230Hz", "910Hz", "3.6k", "12k"];
+        const EQ_BAND_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+        const EQ_BAND_LABELS = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
         const EQ_PRESETS = {
-          flat:   [0, 0, 0, 0, 0],
-          bass:   [7, 4, 0, -1, 1],
-          vocal:  [-2, 1, 5, 4, 1],
-          warm:   [4, 3, 1, -2, -3],
-          bright: [-1, 0, 2, 5, 6],
-          night:  [-3, 1, 3, 1, -4],
-          custom: loadCustomEq()
+          flat:       [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          bass:       [7, 6, 4, 2, 0, -1, -1, 0, 1, 2],
+          vocal:      [-2, -1, 0, 1, 3, 4, 5, 4, 2, 1],
+          warm:       [4, 4, 3, 2, 1, 0, -1, -2, -3, -3],
+          bright:     [-1, -1, 0, 0, 1, 2, 4, 5, 6, 6],
+          night:      [-4, -2, 0, 2, 3, 2, 1, 0, -3, -5],
+          electronic: [6, 5, 2, 0, -1, 1, 3, 4, 5, 4],
+          acoustic:   [2, 2, 1, 1, 2, 1, 2, 3, 3, 2],
+          custom:     loadCustomEq()
+        };
+
+        const STUDIO_QUICK_PRESETS = {
+          reference: {
+            label: "Flat Reference",
+            audio: {
+              preampDb: 0, stereoBalance: 0, monoDownmix: false, stereoWidth: 100, haasWidener: false,
+              subBassBoost: 0, vocalPresence: 0, tubeWarmth: 0, compressorPunch: 0,
+              crossfeed: false, vocalReduction: false, lofiCassette: false, orbit8d: false,
+              reverbMix: 0, loudnorm: false
+            },
+            eqPreset: "flat",
+            eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+          },
+          "vocal-air": {
+            label: "Vocal Air",
+            audio: {
+              preampDb: 0, stereoWidth: 112, haasWidener: false, subBassBoost: 12, vocalPresence: 58,
+              tubeWarmth: 18, compressorPunch: 22, crossfeed: false, vocalReduction: false, lofiCassette: false, orbit8d: false
+            },
+            eqPreset: "vocal",
+            eqBands: [-2, -1, 0, 1, 3, 4, 5, 4, 2, 1]
+          },
+          "club-sub": {
+            label: "Club Sub",
+            audio: {
+              preampDb: 0, stereoWidth: 125, haasWidener: false, subBassBoost: 68, vocalPresence: 20,
+              tubeWarmth: 16, compressorPunch: 48, crossfeed: false, vocalReduction: false, lofiCassette: false, orbit8d: false
+            },
+            eqPreset: "bass",
+            eqBands: [7, 6, 4, 2, 0, -1, -1, 0, 1, 2]
+          },
+          "warm-vinyl": {
+            label: "Warm Vinyl",
+            audio: {
+              preampDb: 0, stereoWidth: 105, haasWidener: false, subBassBoost: 24, vocalPresence: 12,
+              tubeWarmth: 64, compressorPunch: 25, crossfeed: true, crossfeedStrength: 45,
+              vocalReduction: false, lofiCassette: false, orbit8d: false
+            },
+            eqPreset: "warm",
+            eqBands: [4, 4, 3, 2, 1, 0, -1, -2, -3, -3]
+          },
+          "concert-3d": {
+            label: "Concert 3D",
+            audio: {
+              preampDb: 0, stereoWidth: 140, haasWidener: true, subBassBoost: 25, vocalPresence: 28,
+              tubeWarmth: 15, compressorPunch: 20, reverbMix: 26, reverbDelay: 78, reverbDecay: 0.58,
+              crossfeed: false, vocalReduction: false, lofiCassette: false, orbit8d: false
+            },
+            eqPreset: "acoustic",
+            eqBands: [2, 2, 1, 1, 2, 1, 2, 3, 3, 2]
+          }
         };
 
         const state = {
@@ -5085,7 +5607,7 @@
 
           // DSP / Audio Studio
           eqPreset: "flat",
-          eqBands: [0, 0, 0, 0, 0],
+          eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
           loudnorm: false,
           speed: 1.0,
           pitchCorrection: true,
@@ -5095,10 +5617,24 @@
           reverbDelay: 65,
           vibe: "normal",
           autoEqProfile: "off",
+          preampDb: 0,
+          stereoBalance: 0,
+          monoDownmix: false,
+          stereoWidth: 100,
+          haasWidener: false,
+          subBassBoost: 0,
+          vocalPresence: 0,
+          tubeWarmth: 0,
+          compressorPunch: 0,
           crossfeed: false,
+          crossfeedStrength: 55,
           vocalReduction: false,
+          vocalCutStrength: 85,
           lofiCassette: false,
+          lofiGrit: 55,
           orbit8d: false,
+          orbitSpeed: 0.22,
+          dspPresets: [],
           bpm: null,
           abLoop: { a: null, b: null },
           sleepTimer: { active: false, mode: "off", endsAt: null, remainingSec: 0 },
@@ -5132,13 +5668,36 @@
           loreTrackKey: "",
           stageRightTab: "lyrics",
           lyricsRomEnabled: lsGet("rq_lyrics_rom", false),
+          lyricsRomLines: [],
+          lyricsRomTrackKey: "",
           highlightsReelActive: false,
           highlightsReelRemaining: 0,
           highlightsReelTimer: null,
           highlightsReelTrackKey: "",
+          queueFlowMode: lsGet("rq_queue_flow_mode", "default"),
+          queueOriginalOrder: null,
+          plFlowMode: "default",
+          sessionPlayedKeys: new Set(),
+          sessionPlayedTitles: new Set(),
+          shufflePlayedKeys: new Set(),
           cardPickedIndices: [],
           cardTheme: "obsidian",
+          cardRatio: "4:5",
+          cardAccent: "",
+          cardFont: "display",
+          cardFontSize: 48,
+          cardAlign: "left",
           cardIncludeRom: false,
+          cardShowArt: true,
+          cardShowBpm: true,
+          cardShowBrand: true,
+          cardShowGrid: true,
+          cardShowQuote: true,
+          cardCustomText: "",
+          cardCustomNote: "",
+          cardBgImage: null,
+          cardBgBlur: 18,
+          cardBgDim: 55,
 
           // Data Collections
           queue: [],
@@ -5224,9 +5783,43 @@
           } catch {}
         }
 
+        function normalizeEq10(raw) {
+          if (!Array.isArray(raw)) return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+          if (raw.length === 10) return raw.map((v) => Math.max(-12, Math.min(12, Number(v) || 0)));
+          if (raw.length === 5) {
+            const b = raw.map((v) => Math.max(-12, Math.min(12, Number(v) || 0)));
+            return [b[0], b[0], (b[0] + b[1]) / 2, b[1], (b[1] + b[2]) / 2, b[2], (b[2] + b[3]) / 2, b[3], (b[3] + b[4]) / 2, b[4]];
+          }
+          const out = new Array(10).fill(0);
+          for (let i = 0; i < Math.min(10, raw.length); i++) out[i] = Math.max(-12, Math.min(12, Number(raw[i]) || 0));
+          return out;
+        }
+
         function loadCustomEq() {
           const saved = lsGet("rq_custom_eq", null);
-          return Array.isArray(saved) && saved.length === 5 ? saved.map(Number) : [2, 1, 0, 2, 3];
+          return Array.isArray(saved) && (saved.length === 10 || saved.length === 5)
+            ? normalizeEq10(saved)
+            : [2, 2, 1, 1, 0, 0, 1, 2, 3, 3];
+        }
+
+        function normTitleForDedup(raw) {
+          return String(raw || "")
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/【[^】]*】|『[^』]*』/g, " ")
+            .replace(/[\(\[（](?:[^)\]）]*?\b(?:official|video|mv|m\/v|audio|lyric(?:s)?|hd|4k|hq|live|remaster(?:ed)?|full|ver\.?|version|sub(?:bed)?)\b[^)\]）]*)[\)\]）]/gi, " ")
+            .replace(/[^\p{L}\p{N}]+/gu, "")
+            .trim();
+        }
+
+        function normArtistKeyClient(raw) {
+          return String(raw || "")
+            .trim()
+            .toLowerCase()
+            .replace(/\s*-\s*topic$/i, "")
+            .replace(/vevo$/i, "")
+            .replace(/\b(official|music|channel)\b/gi, "")
+            .trim();
         }
 
         function escHtml(s) {
@@ -5527,7 +6120,7 @@
           $("audioStudioPopover").classList.remove("open");
           $("plPickerPopover").classList.remove("open");
           $("searchHistoryDrop").classList.remove("open");
-          document.querySelectorAll(".row-plus-wrap.open").forEach((w) => w.classList.remove("open"));
+          document.querySelectorAll(".row-plus-wrap.open, .flow-dropdown.open").forEach((w) => w.classList.remove("open"));
         }
 
         /* ===================================================================
@@ -5604,6 +6197,7 @@
           const key = trackKey(track);
           if (key && key !== state.lastTrackKey) {
             state.lastTrackKey = key;
+            recordSessionPlayed(track);
             state.sponsorSegments = [];
             state.hotCues = [];
             state.bpm = null;
@@ -5672,6 +6266,21 @@
           }
         }
 
+        function recordSessionPlayed(track) {
+          if (!track) return;
+          const k = trackKey(track);
+          if (k) {
+            state.sessionPlayedKeys.add(k);
+            state.shufflePlayedKeys.add(k);
+          }
+          const nt = normTitleForDedup(track.title);
+          if (nt) state.sessionPlayedTitles.add(nt);
+          if (state.sessionPlayedKeys.size > 250) {
+            const first = state.sessionPlayedKeys.values().next().value;
+            if (first !== undefined) state.sessionPlayedKeys.delete(first);
+          }
+        }
+
         async function playNext(autoEnded = false) {
           if (autoEnded && state.repeatMode === "one" && state.currentTrack) {
             return playTrack(state.currentTrack, { keepQueuePos: true });
@@ -5680,13 +6289,76 @@
             if (autoEnded && state.autoplayRadio) return triggerAutoplayNext();
             return;
           }
-          let nextIdx;
-          if (state.shuffle && state.queue.length > 1) {
-            do { nextIdx = Math.floor(Math.random() * state.queue.length); } while (nextIdx === state.queueIndex);
-          } else {
-            nextIdx = state.queueIndex + 1;
+
+          const curKey = trackKey(state.currentTrack);
+          const curTitleNorm = normTitleForDedup(state.currentTrack?.title);
+          const curArtist = normArtistKeyClient(state.currentTrack?.uploader);
+          if (state.currentTrack) recordSessionPlayed(state.currentTrack);
+
+          // Fix queueIndex drift if currentTrack is in queue but index is stale
+          if (curKey && (state.queueIndex < 0 || trackKey(state.queue[state.queueIndex]) !== curKey)) {
+            const foundIdx = state.queue.findIndex((t) => trackKey(t) === curKey);
+            if (foundIdx >= 0) state.queueIndex = foundIdx;
           }
-          if (nextIdx < state.queue.length) {
+
+          let nextIdx = -1;
+          if (state.shuffle && state.queue.length > 1) {
+            // Non-repeating Vault Digger shuffle picker
+            const isSameAsCurrent = (t) => {
+              const k = trackKey(t);
+              const nt = normTitleForDedup(t?.title);
+              return (curKey && k === curKey) || (curTitleNorm && nt === curTitleNorm);
+            };
+            let candidates = state.queue
+              .map((t, i) => ({ t, i, k: trackKey(t), nt: normTitleForDedup(t?.title) }))
+              .filter((x) => x.i !== state.queueIndex && !isSameAsCurrent(x.t) && !state.shufflePlayedKeys.has(x.k));
+
+            // If every unique track in the queue was played in this cycle:
+            if (!candidates.length) {
+              if (state.repeatMode === "queue") {
+                state.shufflePlayedKeys.clear();
+                if (curKey) state.shufflePlayedKeys.add(curKey);
+                candidates = state.queue
+                  .map((t, i) => ({ t, i, k: trackKey(t), nt: normTitleForDedup(t?.title) }))
+                  .filter((x) => x.i !== state.queueIndex && !isSameAsCurrent(x.t));
+              } else if (state.autoplayRadio) {
+                return triggerAutoplayNext();
+              } else {
+                state.status = "stopped";
+                updateNowPlayingUI(false);
+                return;
+              }
+            }
+
+            if (candidates.length) {
+              if (state.featureSettings.vaultDiggerShuffle) {
+                // Strictly avoid back-to-back artist & prefer tracks not played in this session
+                const diffArtist = curArtist
+                  ? candidates.filter((x) => normArtistKeyClient(x.t?.uploader) !== curArtist)
+                  : candidates;
+                const pool = diffArtist.length ? diffArtist : candidates;
+                const freshPool = pool.filter((x) => !state.sessionPlayedTitles.has(x.nt));
+                const pickPool = freshPool.length ? freshPool : pool;
+                nextIdx = pickPool[Math.floor(Math.random() * pickPool.length)].i;
+              } else {
+                nextIdx = candidates[Math.floor(Math.random() * candidates.length)].i;
+              }
+            }
+          } else {
+            // Sequential playback: skip any accidental duplicate of the current track
+            for (let i = state.queueIndex + 1; i < state.queue.length; i++) {
+              const cand = state.queue[i];
+              const ck = trackKey(cand);
+              const cnt = normTitleForDedup(cand?.title);
+              if (state.featureSettings.vaultDiggerShuffle && ((curKey && ck === curKey) || (curTitleNorm && cnt === curTitleNorm))) {
+                continue;
+              }
+              nextIdx = i;
+              break;
+            }
+          }
+
+          if (nextIdx >= 0 && nextIdx < state.queue.length) {
             state.queueIndex = nextIdx;
             return playTrack(state.queue[nextIdx], { keepQueuePos: true });
           }
@@ -5703,11 +6375,38 @@
 
         async function triggerAutoplayNext() {
           const playedKeys = new Set(state.queue.map(trackKey));
-          if (state.currentTrack) playedKeys.add(trackKey(state.currentTrack));
-          let candidate = state.relatedTracks.find((r) => !playedKeys.has(trackKey(r)));
+          const playedTitles = new Set(state.queue.map((t) => normTitleForDedup(t?.title)).filter(Boolean));
+          for (const k of state.sessionPlayedKeys) playedKeys.add(k);
+          for (const nt of state.sessionPlayedTitles) playedTitles.add(nt);
+          if (state.currentTrack) {
+            playedKeys.add(trackKey(state.currentTrack));
+            const ct = normTitleForDedup(state.currentTrack.title);
+            if (ct) playedTitles.add(ct);
+          }
+
+          const curArtist = normArtistKeyClient(state.currentTrack?.uploader);
+          const isUnplayed = (r) => {
+            const k = trackKey(r);
+            const nt = normTitleForDedup(r?.title);
+            if (playedKeys.has(k)) return false;
+            if (nt && playedTitles.has(nt)) return false;
+            return true;
+          };
+
+          const pickBest = (list) => {
+            const unplayed = (list || []).filter(isUnplayed);
+            if (!unplayed.length) return null;
+            if (state.featureSettings.vaultDiggerShuffle && curArtist) {
+              const diffArtist = unplayed.find((r) => normArtistKeyClient(r?.uploader) !== curArtist);
+              if (diffArtist) return diffArtist;
+            }
+            return unplayed[0];
+          };
+
+          let candidate = pickBest(state.relatedTracks);
           if (!candidate && state.currentTrack) {
             await fetchRelatedForTrack(state.currentTrack);
-            candidate = state.relatedTracks.find((r) => !playedKeys.has(trackKey(r)));
+            candidate = pickBest(state.relatedTracks);
           }
           if (candidate) {
             toast(`Endless Radio: ${candidate.title}`, "info");
@@ -5765,9 +6464,25 @@
           } catch {}
         }
 
-        function toggleShuffle() {
+        async function toggleShuffle() {
           state.shuffle = !state.shuffle;
+          state.shufflePlayedKeys.clear();
+          if (state.currentTrack) state.shufflePlayedKeys.add(trackKey(state.currentTrack));
           updateTransportTogglesUI();
+          if (state.shuffle && state.featureSettings.vaultDiggerShuffle && state.queue.length > 2) {
+            const cur = state.queue[state.queueIndex];
+            const rest = state.queue.filter((_, i) => i !== state.queueIndex);
+            const shuffled = await smartShuffleList(rest, cur?.uploader);
+            state.queue = cur ? [cur, ...shuffled] : shuffled;
+            state.queueIndex = cur ? 0 : -1;
+            state.queueFlowMode = "default";
+            lsSet("rq_queue_flow_mode", "default");
+            syncFlowDropdownUI();
+            syncQueueToServer();
+            renderQueue();
+            toast("Shuffle: On (Vault Digger anti-repeat)", "ok");
+            return;
+          }
           toast(`Shuffle: ${state.shuffle ? "On" : "Off"}`);
         }
 
@@ -6730,6 +7445,8 @@
             const parsed = parseLrc(data.lyrics || "");
             state.lyricsLines = parsed.lines;
             state.lyricsSynced = parsed.synced;
+            state.lyricsRomLines = [];
+            state.lyricsRomTrackKey = "";
             const srcLabel = data.source === "lrclib-synced" ? "SYNCED"
               : data.source === "lyrist-genius" ? "GENIUS"
               : data.source === "yt-captions" || data.source === "yt-captions-auto" ? "CAPTIONS"
@@ -6737,6 +7454,9 @@
             $("lyricsModeBadge").textContent = srcLabel;
             $("lyricsSearchBar")?.classList.remove("open");
             renderLyrics();
+            if (state.lyricsRomEnabled) {
+              fetchFullRomanizationForCurrentLyrics();
+            }
           } catch {
             if (state.lyricsTrackKey !== key) return;
             $("lyricsModeBadge").textContent = "NONE";
@@ -6745,6 +7465,41 @@
             $("lyricsWrap").innerHTML = emptyHtml;
             if (state.stageOpen) $("stageLyricsWrap").innerHTML = emptyHtml;
           }
+        }
+
+        async function fetchFullRomanizationForCurrentLyrics() {
+          const key = state.lyricsTrackKey;
+          const lines = state.lyricsLines || [];
+          if (!key || !lines.length) return;
+          if (state.lyricsRomTrackKey === key && state.lyricsRomLines.length === lines.length) return;
+          const texts = lines.map((l) => l.text || "");
+          if (!texts.some((t) => /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7A3]/.test(t))) {
+            state.lyricsRomTrackKey = key;
+            state.lyricsRomLines = new Array(lines.length).fill("");
+            return;
+          }
+          try {
+            const res = await api("/api/lyrics/romanize", {
+              method: "POST",
+              body: { lines: texts, trackKey: key }
+            });
+            if (state.lyricsTrackKey !== key) return;
+            if (Array.isArray(res.lines) && res.lines.length === lines.length) {
+              state.lyricsRomTrackKey = key;
+              state.lyricsRomLines = res.lines;
+              renderLyrics();
+              if ($("lyricCardModal")?.classList.contains("open")) {
+                renderLyricCardCanvas();
+              }
+            }
+          } catch {}
+        }
+
+        function getRomanizedLineAt(idx, rawText) {
+          if (state.lyricsRomTrackKey === state.lyricsTrackKey && Array.isArray(state.lyricsRomLines) && state.lyricsRomLines[idx]) {
+            return state.lyricsRomLines[idx];
+          }
+          return romanizeLine(rawText);
         }
 
         function renderLyrics() {
@@ -6757,7 +7512,7 @@
             return;
           }
           const html = state.lyricsLines.map((l, i) => {
-            const rom = state.lyricsRomEnabled ? romanizeLine(l.text) : "";
+            const rom = state.lyricsRomEnabled ? getRomanizedLineAt(i, l.text) : "";
             return `
             <div class="lyric-line ${i === state.lyricsActiveIdx ? "active" : ""}" data-l-idx="${i}" ${l.time != null ? `title="Seek to ${fmtTime(l.time)}"` : ""}>
               <div>${escHtml(l.text)}</div>
@@ -7508,9 +8263,9 @@
 
         function bandsToMpvAf(bands) {
           const filters = [];
-          for (let i = 0; i < 5; i++) {
+          for (let i = 0; i < EQ_BAND_FREQS.length; i++) {
             const g = Number(bands[i]) || 0;
-            if (g !== 0) filters.push(`equalizer=f=${EQ_BAND_FREQS[i]}:t=q:w=1.2:g=${g}`);
+            if (g !== 0) filters.push(`equalizer=f=${EQ_BAND_FREQS[i]}:width_type=o:w=1.0:g=${g}`);
           }
           return filters.length ? `lavfi=[${filters.join(",")}]` : "";
         }
@@ -7518,7 +8273,7 @@
         function applyEqPreset(presetKey) {
           const bands = EQ_PRESETS[presetKey] || EQ_PRESETS.flat;
           state.eqPreset = presetKey;
-          state.eqBands = bands.slice();
+          state.eqBands = normalizeEq10(bands);
           syncEqVisuals();
           sendEqToServer();
         }
@@ -7527,12 +8282,12 @@
           document.querySelectorAll("#eqBtns [data-eq-preset]").forEach((b) => {
             b.classList.toggle("active", b.dataset.eqPreset === state.eqPreset);
           });
-          for (let i = 0; i < 5; i++) {
+          for (let i = 0; i < EQ_BAND_FREQS.length; i++) {
             const v = Number(state.eqBands[i]) || 0;
             const inp = $(`eqBand${i}`);
             const lbl = $(`eqDb${i}`);
             if (inp) inp.value = v;
-            if (lbl) lbl.textContent = `${v > 0 ? "+" : ""}${v}dB`;
+            if (lbl) lbl.textContent = `${v > 0 ? "+" : ""}${Math.round(v)}`;
           }
           updateStudioActiveBadge();
         }
@@ -7550,26 +8305,36 @@
           } catch {}
         }
 
+        const DSP_NUM_KEYS = [
+          "speed", "pitchSemitones", "reverbMix", "reverbDecay", "reverbDelay",
+          "preampDb", "stereoBalance", "stereoWidth", "subBassBoost", "vocalPresence",
+          "tubeWarmth", "compressorPunch", "crossfeedStrength", "vocalCutStrength",
+          "lofiGrit", "orbitSpeed"
+        ];
+        const DSP_BOOL_KEYS = [
+          "pitchCorrection", "loudnorm", "monoDownmix", "haasWidener",
+          "crossfeed", "vocalReduction", "lofiCassette", "orbit8d"
+        ];
+
+        function applyAudioSettingsResponse(r) {
+          if (!r || typeof r !== "object") return;
+          for (const k of DSP_NUM_KEYS) {
+            if (typeof r[k] === "number" && Number.isFinite(r[k])) state[k] = r[k];
+          }
+          for (const k of DSP_BOOL_KEYS) {
+            if (typeof r[k] === "boolean") state[k] = r[k];
+          }
+          if (r.vibe) state.vibe = r.vibe;
+          if (typeof r.autoEqProfile === "string") state.autoEqProfile = r.autoEqProfile;
+        }
+
         async function sendAudioSettings(partial) {
           Object.assign(state, partial);
           syncAudioStudioControls();
           try {
             const res = await api("/api/audio-settings", { method: "POST", body: partial });
             if (res && res.result) {
-              const r = res.result;
-              if (typeof r.speed === "number") state.speed = r.speed;
-              if (typeof r.pitchCorrection === "boolean") state.pitchCorrection = r.pitchCorrection;
-              if (typeof r.pitchSemitones === "number") state.pitchSemitones = r.pitchSemitones;
-              if (typeof r.reverbMix === "number") state.reverbMix = r.reverbMix;
-              if (typeof r.reverbDecay === "number") state.reverbDecay = r.reverbDecay;
-              if (typeof r.reverbDelay === "number") state.reverbDelay = r.reverbDelay;
-              if (r.vibe) state.vibe = r.vibe;
-              if (typeof r.loudnorm === "boolean") state.loudnorm = r.loudnorm;
-              if (typeof r.autoEqProfile === "string") state.autoEqProfile = r.autoEqProfile;
-              if (typeof r.crossfeed === "boolean") state.crossfeed = r.crossfeed;
-              if (typeof r.vocalReduction === "boolean") state.vocalReduction = r.vocalReduction;
-              if (typeof r.lofiCassette === "boolean") state.lofiCassette = r.lofiCassette;
-              if (typeof r.orbit8d === "boolean") state.orbit8d = r.orbit8d;
+              applyAudioSettingsResponse(res.result);
               syncAudioStudioControls();
             }
           } catch (err) {
@@ -7711,9 +8476,33 @@
           document.querySelectorAll("[data-dsp-key]").forEach((btn) => {
             const on = Boolean(state[btn.dataset.dspKey]);
             btn.classList.toggle("on", on);
+            btn.closest(".dsp-fx-box")?.classList.toggle("on", on);
             const tag = btn.querySelector(".mono");
             if (tag) tag.textContent = on ? "ON" : "OFF";
           });
+
+          const setReadout = (sliderId, labelId, val, text, lit) => {
+            if ($(sliderId)) $(sliderId).value = val;
+            if ($(labelId)) {
+              $(labelId).textContent = text;
+              $(labelId).classList.toggle("lit", Boolean(lit));
+            }
+          };
+          setReadout("crossfeedStrengthSlider", "crossfeedStrengthVal", state.crossfeedStrength, `${Math.round(state.crossfeedStrength)}%`, state.crossfeed);
+          setReadout("vocalCutStrengthSlider", "vocalCutStrengthVal", state.vocalCutStrength, `${Math.round(state.vocalCutStrength)}%`, state.vocalReduction);
+          setReadout("lofiGritSlider", "lofiGritVal", state.lofiGrit, `${Math.round(state.lofiGrit)}%`, state.lofiCassette);
+          setReadout("orbitSpeedSlider", "orbitSpeedVal", state.orbitSpeed, `${Number(state.orbitSpeed).toFixed(2)}Hz`, state.orbit8d);
+
+          setReadout("subBassSlider", "subBassReadout", state.subBassBoost, `${Math.round(state.subBassBoost)}%`, state.subBassBoost > 0);
+          setReadout("vocalPresenceSlider", "vocalPresenceReadout", state.vocalPresence, `${Math.round(state.vocalPresence)}%`, state.vocalPresence > 0);
+          setReadout("tubeWarmthSlider", "tubeWarmthReadout", state.tubeWarmth, `${Math.round(state.tubeWarmth)}%`, state.tubeWarmth > 0);
+          setReadout("compressorSlider", "compressorReadout", state.compressorPunch, `${Math.round(state.compressorPunch)}%`, state.compressorPunch > 0);
+          setReadout("stereoWidthSlider", "stereoWidthReadout", state.stereoWidth, `${Math.round(state.stereoWidth)}%`, Math.abs(state.stereoWidth - 100) >= 1);
+          const pre = Number(state.preampDb || 0);
+          setReadout("preampSlider", "preampReadout", pre, `${pre > 0 ? "+" : ""}${pre.toFixed(1)} dB`, Math.abs(pre) >= 0.1);
+          const bal = Number(state.stereoBalance || 0);
+          const balTxt = Math.abs(bal) < 0.03 ? "CENTER" : bal < 0 ? `L ${Math.round(Math.abs(bal) * 100)}%` : `R ${Math.round(bal * 100)}%`;
+          setReadout("balanceSlider", "balanceReadout", bal, balTxt, Math.abs(bal) >= 0.03);
 
           syncEqVisuals();
           syncAbLoopUI();
@@ -7729,6 +8518,15 @@
             !state.pitchCorrection ||
             state.vibe !== "normal" ||
             (state.autoEqProfile && state.autoEqProfile !== "off") ||
+            Math.abs(state.preampDb || 0) >= 0.1 ||
+            Math.abs(state.stereoBalance || 0) >= 0.03 ||
+            Math.abs((state.stereoWidth ?? 100) - 100) >= 1 ||
+            state.monoDownmix ||
+            state.haasWidener ||
+            (state.subBassBoost || 0) > 0 ||
+            (state.vocalPresence || 0) > 0 ||
+            (state.tubeWarmth || 0) > 0 ||
+            (state.compressorPunch || 0) > 0 ||
             state.crossfeed ||
             state.vocalReduction ||
             state.lofiCassette ||
@@ -8466,7 +9264,9 @@
             try {
               const d = JSON.parse(ev.data || "{}");
               if (d.settings) {
-                Object.assign(state, d.settings);
+                applyAudioSettingsResponse(d.settings);
+                if (Array.isArray(d.settings.eqBands)) state.eqBands = normalizeEq10(d.settings.eqBands);
+                if (d.settings.eqPreset) state.eqPreset = d.settings.eqPreset;
                 state.trackHasAudioMemory = true;
                 syncAudioStudioControls();
                 syncTrackMemoryBtnUI();
@@ -8569,24 +9369,14 @@
               state.muted = r.muted;
               updateMuteUI();
             }
-            if (typeof r.speed === "number") state.speed = r.speed;
-            if (typeof r.pitchCorrection === "boolean") state.pitchCorrection = r.pitchCorrection;
-            if (typeof r.pitchSemitones === "number") state.pitchSemitones = r.pitchSemitones;
-            if (typeof r.reverbMix === "number") state.reverbMix = r.reverbMix;
-            if (typeof r.reverbDecay === "number") state.reverbDecay = r.reverbDecay;
-            if (typeof r.reverbDelay === "number") state.reverbDelay = r.reverbDelay;
-            if (typeof r.loudnorm === "boolean") state.loudnorm = r.loudnorm;
-            if (r.vibe) state.vibe = r.vibe;
-            if (typeof r.autoEqProfile === "string") state.autoEqProfile = r.autoEqProfile;
-            if (typeof r.crossfeed === "boolean") state.crossfeed = r.crossfeed;
-            if (typeof r.vocalReduction === "boolean") state.vocalReduction = r.vocalReduction;
-            if (typeof r.lofiCassette === "boolean") state.lofiCassette = r.lofiCassette;
-            if (typeof r.orbit8d === "boolean") state.orbit8d = r.orbit8d;
+            applyAudioSettingsResponse(r);
             if (typeof r.bpm === "number" && r.bpm > 0) {
               state.bpm = r.bpm;
               renderBpmPill();
             }
-            if (Array.isArray(r.eqBands) && r.eqBands.length === 5) state.eqBands = r.eqBands.map(Number);
+            if (Array.isArray(r.eqBands) && (r.eqBands.length === 10 || r.eqBands.length === 5)) {
+              state.eqBands = normalizeEq10(r.eqBands);
+            }
             if (r.eqPreset) state.eqPreset = r.eqPreset;
             if (r.abLoop) state.abLoop = { a: r.abLoop.a ?? null, b: r.abLoop.b ?? null };
             if (r.sleepTimer) applySleepTimerState(r.sleepTimer);
@@ -9020,9 +9810,13 @@
             if (state.queue.length < 2) return;
             const cur = state.queue[state.queueIndex];
             const rest = state.queue.filter((_, i) => i !== state.queueIndex);
-            const shuffled = await smartShuffleList(rest);
+            const shuffled = await smartShuffleList(rest, cur?.uploader);
             state.queue = cur ? [cur, ...shuffled] : shuffled;
             state.queueIndex = cur ? 0 : -1;
+            state.queueOriginalOrder = null;
+            state.queueFlowMode = "default";
+            lsSet("rq_queue_flow_mode", "default");
+            syncFlowDropdownUI();
             syncQueueToServer();
             renderQueue();
             toast(state.featureSettings.vaultDiggerShuffle ? "Vault Digger shuffled queue" : "Queue shuffled", "ok");
@@ -9795,6 +10589,55 @@
         }
 
         /* ── 3. Shareable Lyric Card Designer (HTML5 Canvas PNG) ──────── */
+        const CARD_RATIOS = {
+          "4:5":  { w: 1080, h: 1350, label: "1080 × 1350 · 4:5 PORTRAIT" },
+          "1:1":  { w: 1080, h: 1080, label: "1080 × 1080 · 1:1 SQUARE" },
+          "9:16": { w: 1080, h: 1920, label: "1080 × 1920 · 9:16 STORY" }
+        };
+
+        const CARD_FONTS = {
+          display: '"Archivo", sans-serif',
+          serif:   'Georgia, "Times New Roman", serif',
+          mono:    '"IBM Plex Mono", monospace',
+          sans:    '"IBM Plex Sans", sans-serif'
+        };
+
+        const CARD_THEMES = {
+          obsidian: { bg: "#0D0E10", panel: "#14161A", border: "#2B2E36", text: "#F4F5F7", sub: "#9096A2", accent: "#FF4F17", light: false },
+          signal:   { bg: "#140D0B", panel: "#1E1410", border: "#47251A", text: "#FFF7F3", sub: "#C4A396", accent: "#FF5E2B", light: false },
+          archival: { bg: "#F2EFE9", panel: "#FAF8F3", border: "#D4CEC0", text: "#151618", sub: "#5E6068", accent: "#E04312", light: true },
+          midnight: { bg: "#080D1A", panel: "#10192D", border: "#243559", text: "#EEF4FF", sub: "#8DA6D4", accent: "#38BDF8", light: false },
+          emerald:  { bg: "#071411", panel: "#0E231D", border: "#1E4539", text: "#ECFFF9", sub: "#85BFA9", accent: "#10B981", light: false },
+          rose:     { bg: "#160A11", panel: "#23101B", border: "#4B2239", text: "#FFF0F6", sub: "#C994AE", accent: "#F43F5E", light: false },
+          artblur:  { bg: "#0B0C10", panel: "rgba(12,13,18,0.58)", border: "rgba(255,255,255,0.22)", text: "#FFFFFF", sub: "rgba(236,240,248,0.78)", accent: "#FF4F17", light: false, useArtBlur: true },
+          artgrad:  { bg: "#0E1015", panel: "rgba(12,13,18,0.62)", border: "rgba(255,255,255,0.20)", text: "#FFFFFF", sub: "rgba(232,236,245,0.78)", accent: "#FF4F17", light: false, useArtGrad: true }
+        };
+
+        function syncLyricCardControlsUI() {
+          document.querySelectorAll("#cardRatioChips [data-card-ratio]").forEach((b) => b.classList.toggle("active", b.dataset.cardRatio === state.cardRatio));
+          document.querySelectorAll("#cardThemeChips [data-card-theme]").forEach((b) => b.classList.toggle("active", b.dataset.cardTheme === state.cardTheme));
+          document.querySelectorAll("#cardFontChips [data-card-font]").forEach((b) => b.classList.toggle("active", b.dataset.cardFont === state.cardFont));
+          document.querySelectorAll("#cardAlignChips [data-card-align]").forEach((b) => b.classList.toggle("active", b.dataset.cardAlign === state.cardAlign));
+          document.querySelectorAll("#cardAccentSwatches [data-card-accent]").forEach((b) => b.classList.toggle("active", b.dataset.cardAccent === state.cardAccent));
+          const setTog = (id, on) => {
+            const el = $(id);
+            if (el) { el.classList.toggle("on", Boolean(on)); el.setAttribute("aria-checked", String(Boolean(on))); }
+          };
+          setTog("cardIncludeRomToggle", state.cardIncludeRom);
+          setTog("cardShowArtToggle", state.cardShowArt);
+          setTog("cardShowBpmToggle", state.cardShowBpm);
+          setTog("cardShowBrandToggle", state.cardShowBrand);
+          setTog("cardShowGridToggle", state.cardShowGrid);
+          setTog("cardShowQuoteToggle", state.cardShowQuote);
+          if ($("cardFontSizeSlider")) $("cardFontSizeSlider").value = state.cardFontSize;
+          if ($("cardFontSizeVal")) $("cardFontSizeVal").textContent = `${state.cardFontSize}px`;
+          if ($("cardBlurSlider")) $("cardBlurSlider").value = state.cardBgBlur;
+          if ($("cardDimSlider")) $("cardDimSlider").value = state.cardBgDim;
+          if ($("cardClearBgBtn")) $("cardClearBgBtn").style.display = state.cardBgImage ? "inline-flex" : "none";
+          const spec = CARD_RATIOS[state.cardRatio] || CARD_RATIOS["4:5"];
+          if ($("cardDimBadge")) $("cardDimBadge").textContent = spec.label;
+        }
+
         function openLyricCardModal() {
           if (!state.currentTrack) {
             toast("Play a track first to create a Lyric Card", "info");
@@ -9820,33 +10663,40 @@
                 if (pos >= 0) {
                   state.cardPickedIndices.splice(pos, 1);
                 } else {
-                  if (state.cardPickedIndices.length >= 4) state.cardPickedIndices.shift();
+                  if (state.cardPickedIndices.length >= 6) state.cardPickedIndices.shift();
                   state.cardPickedIndices.push(idx);
                   state.cardPickedIndices.sort((a, b) => a - b);
                 }
                 picker.querySelectorAll("[data-card-line]").forEach((b) => {
                   b.classList.toggle("picked", state.cardPickedIndices.includes(Number(b.dataset.cardLine)));
                 });
-                $("cardPickedCount").textContent = `${state.cardPickedIndices.length} / 4`;
+                $("cardPickedCount").textContent = `${state.cardPickedIndices.length} / 6`;
                 renderLyricCardCanvas();
               });
             });
           } else {
-            picker.innerHTML = `<div class="mono" style="padding:12px;font-size:11px;color:var(--text-muted);">No lyrics loaded — card will showcase track artwork &amp; studio telemetry.</div>`;
+            picker.innerHTML = `<div class="mono" style="padding:12px;font-size:11px;color:var(--text-muted);">No lyrics loaded — type custom quote text below or showcase artwork &amp; telemetry.</div>`;
           }
-          $("cardPickedCount").textContent = `${state.cardPickedIndices.length} / 4`;
+          $("cardPickedCount").textContent = `${state.cardPickedIndices.length} / 6`;
           state.cardIncludeRom = Boolean(state.lyricsRomEnabled);
-          $("cardIncludeRomToggle")?.classList.toggle("on", state.cardIncludeRom);
+          if (state.cardIncludeRom) fetchFullRomanizationForCurrentLyrics();
+          if ($("cardCustomText")) $("cardCustomText").value = state.cardCustomText || "";
+          if ($("cardCustomNoteInput")) $("cardCustomNoteInput").value = state.cardCustomNote || "";
+          syncLyricCardControlsUI();
           $("lyricCardModal").classList.add("open");
           renderLyricCardCanvas();
         }
 
         function wrapCanvasLines(ctx, text, maxW) {
-          const words = String(text || "").split(/\s+/);
+          const str = String(text || "");
+          if (!str) return [];
+          const hasSpaces = /\s/.test(str);
+          const units = hasSpaces ? str.split(/\s+/) : [...str];
+          const sep = hasSpaces ? " " : "";
           const lines = [];
           let cur = "";
-          for (const w of words) {
-            const test = cur ? `${cur} ${w}` : w;
+          for (const w of units) {
+            const test = cur ? `${cur}${sep}${w}` : w;
             if (ctx.measureText(test).width > maxW && cur) {
               lines.push(cur);
               cur = w;
@@ -9856,6 +10706,36 @@
           }
           if (cur) lines.push(cur);
           return lines;
+        }
+
+        function sampleDominantColors(img) {
+          try {
+            const c = document.createElement("canvas");
+            c.width = 16; c.height = 16;
+            const g = c.getContext("2d");
+            g.drawImage(img, 0, 0, 16, 16);
+            const d = g.getImageData(0, 0, 16, 16).data;
+            let r1 = 0, g1 = 0, b1 = 0, r2 = 0, g2 = 0, b2 = 0, n1 = 0, n2 = 0;
+            for (let i = 0; i < d.length; i += 4) {
+              const p = i / 4;
+              if (p < 128) { r1 += d[i]; g1 += d[i + 1]; b1 += d[i + 2]; n1++; }
+              else { r2 += d[i]; g2 += d[i + 1]; b2 += d[i + 2]; n2++; }
+            }
+            const c1 = `rgb(${Math.round((r1 / n1) * 0.55)},${Math.round((g1 / n1) * 0.55)},${Math.round((b1 / n1) * 0.55)})`;
+            const c2 = `rgb(${Math.round((r2 / n2) * 0.35)},${Math.round((g2 / n2) * 0.35)},${Math.round((b2 / n2) * 0.35)})`;
+            return [c1, c2];
+          } catch {
+            return ["#1D1F29", "#0B0C10"];
+          }
+        }
+
+        function drawCoverCrop(ctx, img, x, y, w, h) {
+          const scale = Math.max(w / img.width, h / img.height);
+          const sw = w / scale;
+          const sh = h / scale;
+          const sx = (img.width - sw) / 2;
+          const sy = (img.height - sh) / 2;
+          ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
         }
 
         function loadCardArtwork(track) {
@@ -9874,132 +10754,236 @@
         async function renderLyricCardCanvas() {
           const canvas = $("lyricCardPreview");
           if (!canvas) return;
+          const spec = CARD_RATIOS[state.cardRatio] || CARD_RATIOS["4:5"];
+          if (canvas.width !== spec.w || canvas.height !== spec.h) {
+            canvas.width = spec.w;
+            canvas.height = spec.h;
+          }
           const ctx = canvas.getContext("2d");
           const W = canvas.width;
           const H = canvas.height;
           const t = state.currentTrack || { title: "Resonance", uploader: "Studio Session" };
 
-          const palettes = {
-            obsidian: { bg: "#0D0E10", panel: "#14161A", border: "#2B2E36", text: "#F4F5F7", sub: "#9096A2", accent: "#FF4F17" },
-            signal:   { bg: "#140D0B", panel: "#1E1410", border: "#47251A", text: "#FFF7F3", sub: "#C4A396", accent: "#FF5E2B" },
-            archival: { bg: "#F2EFE9", panel: "#FAF8F3", border: "#D4CEC0", text: "#151618", sub: "#5E6068", accent: "#E04312" }
-          };
-          const pal = palettes[state.cardTheme] || palettes.obsidian;
+          const pal = CARD_THEMES[state.cardTheme] || CARD_THEMES.obsidian;
+          const accent = state.cardAccent || pal.accent;
+          const fontFam = CARD_FONTS[state.cardFont] || CARD_FONTS.display;
+          const artImg = await loadCardArtwork(t);
+          const bgImg = state.cardBgImage || (pal.useArtBlur ? artImg : null);
 
+          // 1. Background (Solid, Dominant-Color Gradient, or Full-Bleed Blurred Image)
           ctx.fillStyle = pal.bg;
           ctx.fillRect(0, 0, W, H);
 
+          if (bgImg) {
+            ctx.save();
+            const blurPx = Math.max(0, Number(state.cardBgBlur || 0));
+            if (blurPx > 0) ctx.filter = `blur(${blurPx}px)`;
+            drawCoverCrop(ctx, bgImg, -blurPx * 2, -blurPx * 2, W + blurPx * 4, H + blurPx * 4);
+            ctx.restore();
+            const dimAlpha = Math.max(0.15, Math.min(0.88, Number(state.cardBgDim || 55) / 100));
+            ctx.fillStyle = pal.light ? `rgba(245,242,235,${dimAlpha})` : `rgba(8,9,13,${dimAlpha})`;
+            ctx.fillRect(0, 0, W, H);
+          } else if (pal.useArtGrad && artImg) {
+            const [c1, c2] = sampleDominantColors(artImg);
+            const grad = ctx.createLinearGradient(0, 0, W * 0.85, H);
+            grad.addColorStop(0, c1);
+            grad.addColorStop(0.55, c2);
+            grad.addColorStop(1, "#090A0D");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, W, H);
+          }
+
           // Subtle studio grid texture
-          ctx.strokeStyle = pal.border;
-          ctx.globalAlpha = 0.22;
-          ctx.lineWidth = 1;
-          for (let x = 64; x < W; x += 64) {
-            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+          if (state.cardShowGrid && !bgImg) {
+            ctx.strokeStyle = pal.border;
+            ctx.globalAlpha = 0.22;
+            ctx.lineWidth = 1;
+            for (let x = 64; x < W; x += 64) {
+              ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+            }
+            for (let y = 64; y < H; y += 64) {
+              ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
           }
-          for (let y = 64; y < H; y += 64) {
-            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+
+          // 2. Chassis Frame
+          const pad = 64;
+          if (state.cardShowGrid) {
+            ctx.fillStyle = pal.panel;
+            ctx.strokeStyle = pal.border;
+            ctx.lineWidth = 3;
+            ctx.fillRect(pad, pad, W - pad * 2, H - pad * 2);
+            ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
+            ctx.fillStyle = accent;
+            ctx.fillRect(pad, pad, W - pad * 2, 10);
           }
-          ctx.globalAlpha = 1;
 
-          // Outer hardware chassis frame
-          ctx.fillStyle = pal.panel;
-          ctx.strokeStyle = pal.border;
-          ctx.lineWidth = 3;
-          ctx.fillRect(64, 64, W - 128, H - 128);
-          ctx.strokeRect(64, 64, W - 128, H - 128);
+          // 3. Header: Artwork + Track Metadata
+          const innerL = 114;
+          const innerR = W - 114;
+          const innerW = innerR - innerL;
+          const headerY = state.cardRatio === "9:16" ? 168 : 124;
+          const artS = state.cardShowArt ? (state.cardRatio === "1:1" ? 136 : 162) : 0;
 
-          // Accent top bar
-          ctx.fillStyle = pal.accent;
-          ctx.fillRect(64, 64, W - 128, 10);
-
-          // Header track artwork + metadata
-          const artImg = await loadCardArtwork(t);
-          const artX = 114, artY = 128, artS = 168;
-          ctx.fillStyle = pal.bg;
-          ctx.fillRect(artX, artY, artS, artS);
-          if (artImg) {
-            const minSide = Math.min(artImg.width, artImg.height);
-            const sx = (artImg.width - minSide) / 2;
-            const sy = (artImg.height - minSide) / 2;
-            ctx.drawImage(artImg, sx, sy, minSide, minSide, artX, artY, artS, artS);
+          if (state.cardShowArt) {
+            ctx.fillStyle = pal.bg;
+            ctx.fillRect(innerL, headerY, artS, artS);
+            if (artImg) {
+              drawCoverCrop(ctx, artImg, innerL, headerY, artS, artS);
+            }
+            ctx.strokeStyle = pal.border;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(innerL, headerY, artS, artS);
           }
-          ctx.strokeStyle = pal.border;
-          ctx.lineWidth = 2;
-          ctx.strokeRect(artX, artY, artS, artS);
 
-          const metaX = artX + artS + 34;
-          const maxMetaW = W - 114 - metaX;
-          ctx.fillStyle = pal.accent;
-          ctx.font = '600 22px "IBM Plex Mono", monospace';
-          ctx.fillText(state.bpm ? `NOW SPINNING · ${state.bpm} BPM` : "NOW SPINNING · STUDIO", metaX, artY + 34);
+          const metaX = state.cardShowArt ? innerL + artS + 32 : innerL;
+          const maxMetaW = innerR - metaX;
+          let metaCursorY = headerY + 30;
+          if (state.cardShowBpm) {
+            ctx.fillStyle = accent;
+            ctx.font = '600 22px "IBM Plex Mono", monospace';
+            ctx.textAlign = "left";
+            ctx.fillText(state.bpm ? `NOW SPINNING · ${state.bpm} BPM` : "NOW SPINNING · STUDIO", metaX, metaCursorY);
+            metaCursorY += 52;
+          } else {
+            metaCursorY += 16;
+          }
 
           ctx.fillStyle = pal.text;
-          ctx.font = '700 40px "Archivo", sans-serif';
+          ctx.font = `700 38px ${fontFam}`;
           const titleLines = wrapCanvasLines(ctx, t.title || "Untitled", maxMetaW).slice(0, 2);
-          titleLines.forEach((ln, i) => ctx.fillText(ln, metaX, artY + 90 + i * 48));
+          titleLines.forEach((ln, i) => ctx.fillText(ln, metaX, metaCursorY + i * 46));
 
           ctx.fillStyle = pal.sub;
-          ctx.font = '500 28px "IBM Plex Sans", sans-serif';
-          ctx.fillText(String(t.uploader || "").slice(0, 38), metaX, artY + 94 + titleLines.length * 48);
+          ctx.font = '500 26px "IBM Plex Sans", sans-serif';
+          ctx.fillText(String(t.uploader || "").slice(0, 42), metaX, metaCursorY + 4 + titleLines.length * 46);
 
-          // Divider
+          const headerBottom = Math.max(headerY + artS, metaCursorY + titleLines.length * 46 + 22);
+          const divY = headerBottom + 36;
           ctx.strokeStyle = pal.border;
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(114, 344);
-          ctx.lineTo(W - 114, 344);
+          ctx.moveTo(innerL, divY);
+          ctx.lineTo(innerR, divY);
           ctx.stroke();
 
-          // Selected lyric lines
-          const picked = state.cardPickedIndices.map((idx) => state.lyricsLines[idx]?.text).filter(Boolean);
-          const quoteLines = picked.length ? picked : [t.title || "Resonance Studio"];
-          let y = 445;
-          const maxQuoteW = W - 228;
-          ctx.fillStyle = pal.accent;
-          ctx.font = '700 72px "Archivo", sans-serif';
-          ctx.fillText("“", 108, 412);
+          // 4. Lyrics Quotation Block (supports up to 6 lines OR custom quote override)
+          const customRaw = (state.cardCustomText || "").trim();
+          let quoteEntries = [];
+          if (customRaw) {
+            quoteEntries = customRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 6).map((text) => ({
+              text,
+              rom: state.cardIncludeRom ? romanizeLine(text) : ""
+            }));
+          } else {
+            quoteEntries = state.cardPickedIndices
+              .map((idx) => {
+                const ln = state.lyricsLines[idx];
+                if (!ln?.text) return null;
+                return {
+                  text: ln.text,
+                  rom: state.cardIncludeRom ? getRomanizedLineAt(idx, ln.text) : ""
+                };
+              })
+              .filter(Boolean);
+          }
+          if (!quoteEntries.length) {
+            quoteEntries = [{ text: t.title || "Resonance Studio", rom: "" }];
+          }
 
-          for (const rawLine of quoteLines) {
-            ctx.fillStyle = pal.text;
-            ctx.font = '700 50px "Archivo", sans-serif';
-            const wrapped = wrapCanvasLines(ctx, rawLine, maxQuoteW);
-            for (const wl of wrapped) {
-              if (y > H - 230) break;
-              ctx.fillText(wl, 114, y);
-              y += 66;
+          const footerTop = state.cardShowBrand || state.cardCustomNote ? H - 178 : H - 96;
+          const zoneTop = divY + 44;
+          const zoneH = Math.max(200, footerTop - zoneTop - 20);
+          const baseSize = Number(state.cardFontSize || 48);
+          const romSize = Math.max(20, Math.round(baseSize * 0.50));
+          const lineStep = Math.round(baseSize * 1.32);
+          const romStep = Math.round(romSize * 1.38);
+          const maxQuoteW = state.cardShowQuote && state.cardAlign === "left" ? innerW - 36 : innerW;
+
+          // Pre-measure to vertically center within the quotation zone
+          const prepared = quoteEntries.map((entry) => {
+            ctx.font = `700 ${baseSize}px ${fontFam}`;
+            const mainLines = wrapCanvasLines(ctx, entry.text, maxQuoteW);
+            let romLines = [];
+            if (entry.rom) {
+              ctx.font = `500 ${romSize}px "IBM Plex Mono", monospace`;
+              romLines = wrapCanvasLines(ctx, entry.rom, maxQuoteW);
             }
-            if (state.cardIncludeRom) {
-              const rom = romanizeLine(rawLine);
-              if (rom && y <= H - 210) {
-                ctx.fillStyle = pal.sub;
-                ctx.font = '500 25px "IBM Plex Mono", monospace';
-                const romWrapped = wrapCanvasLines(ctx, rom, maxQuoteW);
-                for (const rw of romWrapped) {
-                  ctx.fillText(rw, 114, y - 14);
-                  y += 38;
-                }
+            return { mainLines, romLines };
+          });
+
+          let totalBlockH = 0;
+          prepared.forEach((p, idx) => {
+            totalBlockH += p.mainLines.length * lineStep + p.romLines.length * romStep;
+            if (idx < prepared.length - 1) totalBlockH += 22;
+          });
+
+          let y = zoneTop + Math.max(0, (zoneH - totalBlockH) * 0.44) + baseSize;
+          const textX = state.cardAlign === "center"
+            ? W / 2
+            : state.cardAlign === "right"
+              ? innerR
+              : (state.cardShowQuote ? innerL + 34 : innerL);
+
+          if (state.cardShowQuote) {
+            ctx.fillStyle = accent;
+            if (state.cardAlign === "left") {
+              ctx.fillRect(innerL, y - baseSize + 6, 10, Math.min(totalBlockH, footerTop - (y - baseSize) - 16));
+            } else {
+              ctx.font = `700 68px ${fontFam}`;
+              ctx.textAlign = state.cardAlign;
+              ctx.fillText("“", textX, Math.max(zoneTop + 36, y - baseSize - 4));
+            }
+          }
+
+          ctx.textAlign = state.cardAlign;
+          for (const item of prepared) {
+            ctx.fillStyle = pal.text;
+            ctx.font = `700 ${baseSize}px ${fontFam}`;
+            for (const wl of item.mainLines) {
+              if (y > footerTop - 24) break;
+              ctx.fillText(wl, textX, y);
+              y += lineStep;
+            }
+            if (item.romLines.length) {
+              ctx.fillStyle = pal.sub;
+              ctx.font = `500 ${romSize}px "IBM Plex Mono", monospace`;
+              for (const rw of item.romLines) {
+                if (y > footerTop - 16) break;
+                ctx.fillText(rw, textX, y - Math.round(baseSize * 0.22));
+                y += romStep;
               }
             }
-            y += 24;
+            y += 22;
           }
-
-          // Footer studio stamp
-          ctx.strokeStyle = pal.border;
-          ctx.beginPath();
-          ctx.moveTo(114, H - 170);
-          ctx.lineTo(W - 114, H - 170);
-          ctx.stroke();
-
-          ctx.fillStyle = pal.accent;
-          ctx.fillRect(114, H - 134, 16, 16);
-          ctx.fillStyle = pal.text;
-          ctx.font = '700 26px "Archivo", sans-serif';
-          ctx.fillText("RESONANCE", 144, H - 117);
-          ctx.fillStyle = pal.sub;
-          ctx.font = '500 22px "IBM Plex Mono", monospace';
-          ctx.textAlign = "right";
-          ctx.fillText("STUDIO AUDIO WORKSTATION", W - 114, H - 117);
           ctx.textAlign = "left";
+
+          // 5. Footer Studio Stamp / Custom Note
+          if (state.cardShowBrand || state.cardCustomNote) {
+            ctx.strokeStyle = pal.border;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(innerL, H - 170);
+            ctx.lineTo(innerR, H - 170);
+            ctx.stroke();
+
+            if (state.cardShowBrand) {
+              ctx.fillStyle = accent;
+              ctx.fillRect(innerL, H - 134, 16, 16);
+              ctx.fillStyle = pal.text;
+              ctx.font = '700 26px "Archivo", sans-serif';
+              ctx.fillText("RESONANCE", innerL + 30, H - 117);
+            }
+            const rightNote = (state.cardCustomNote || "").trim() || (state.cardShowBrand ? "STUDIO AUDIO WORKSTATION" : "");
+            if (rightNote) {
+              ctx.fillStyle = pal.sub;
+              ctx.font = '500 22px "IBM Plex Mono", monospace';
+              ctx.textAlign = "right";
+              ctx.fillText(rightNote.slice(0, 48), innerR, H - 117);
+              ctx.textAlign = "left";
+            }
+          }
         }
 
         /* ── 4. SponsorBlock + Hot Cue Timeline Overlays & BPM Readout ── */
@@ -10295,12 +11279,19 @@
           });
         }
 
-        async function smartShuffleList(tracks) {
+        async function smartShuffleList(tracks, lastArtist = null) {
           const list = (tracks || []).map(normalizeTrack).filter(Boolean);
           if (list.length <= 1) return list;
           if (state.featureSettings.vaultDiggerShuffle) {
             try {
-              const res = await api("/api/shuffle/vault-digger", { method: "POST", body: { tracks: list } });
+              const res = await api("/api/shuffle/vault-digger", {
+                method: "POST",
+                body: {
+                  tracks: list,
+                  lastArtist: lastArtist || state.currentTrack?.uploader || null,
+                  recentKeys: [...state.sessionPlayedKeys, ...state.sessionPlayedTitles]
+                }
+              });
               if (Array.isArray(res.tracks) && res.tracks.length) return res.tracks.map(normalizeTrack).filter(Boolean);
             } catch {}
           }
@@ -10308,21 +11299,140 @@
         }
 
         async function shuffleAndQueueTracks(tracks, playFirst = true) {
-          const ordered = await smartShuffleList(tracks);
+          const ordered = await smartShuffleList(tracks, state.currentTrack?.uploader);
           if (!ordered.length) return;
+          state.shufflePlayedKeys.clear();
+          state.queueOriginalOrder = null;
+          state.queueFlowMode = "default";
+          lsSet("rq_queue_flow_mode", "default");
+          syncFlowDropdownUI();
           queueMany(ordered, playFirst, false);
           toast(state.featureSettings.vaultDiggerShuffle ? "Vault Digger Shuffle started" : "Shuffled playback started", "ok");
         }
 
-        /* ── 8. Sonic Flow Sequencer ──────────────────────────────────── */
+        /* ── 8. Sonic Flow Sequencer (Custom Studio Dropdown + Persistence) ── */
+        const FLOW_LABELS = {
+          default:  "Flow",
+          arc:      "Energy Arc",
+          warmup:   "Warm-Up",
+          winddown: "Wind-Down",
+          similar:  "Similar"
+        };
+
+        function syncFlowDropdownUI() {
+          const qMode = state.queueFlowMode || "default";
+          if ($("queueFlowLabel")) $("queueFlowLabel").textContent = FLOW_LABELS[qMode] || "Flow";
+          if ($("queueFlowTrigger")) $("queueFlowTrigger").classList.toggle("active", qMode !== "default");
+          document.querySelectorAll("#queueFlowDropdown [data-queue-flow]").forEach((opt) => {
+            opt.classList.toggle("active", opt.dataset.queueFlow === qMode);
+          });
+
+          const pMode = state.plFlowMode || "default";
+          if ($("plFlowLabel")) $("plFlowLabel").textContent = pMode === "default" ? "Flow Sort" : (FLOW_LABELS[pMode] || "Flow Sort");
+          if ($("plFlowTrigger")) $("plFlowTrigger").classList.toggle("active", pMode !== "default");
+          document.querySelectorAll("#plFlowDropdown [data-pl-flow]").forEach((opt) => {
+            opt.classList.toggle("active", opt.dataset.plFlow === pMode);
+          });
+        }
+
+        async function applyQueueFlowMode(mode) {
+          const nextMode = mode || "default";
+          state.queueFlowMode = nextMode;
+          lsSet("rq_queue_flow_mode", nextMode);
+          syncFlowDropdownUI();
+          $("queueFlowDropdown")?.classList.remove("open");
+
+          if (nextMode === "default") {
+            if (Array.isArray(state.queueOriginalOrder) && state.queueOriginalOrder.length) {
+              const curKey = trackKey(state.currentTrack);
+              const existingSet = new Set(state.queue.map(trackKey));
+              const restored = state.queueOriginalOrder.filter((t) => existingSet.has(trackKey(t)));
+              for (const t of state.queue) {
+                if (!restored.some((r) => trackKey(r) === trackKey(t))) restored.push(t);
+              }
+              state.queue = restored;
+              state.queueIndex = curKey ? Math.max(0, restored.findIndex((t) => trackKey(t) === curKey)) : 0;
+              state.queueOriginalOrder = null;
+              syncQueueToServer();
+              renderQueue();
+              toast("Restored default queue order", "info");
+            }
+            return;
+          }
+
+          if (state.queue.length < 2) {
+            toast(`Flow set to ${FLOW_LABELS[nextMode] || nextMode} (add 2+ tracks to sequence)`, "info");
+            return;
+          }
+          try {
+            if (!state.queueOriginalOrder) state.queueOriginalOrder = state.queue.slice();
+            const ordered = await flowSortTracks(state.queue, nextMode);
+            const curKey = trackKey(state.currentTrack);
+            state.queue = ordered;
+            state.queueIndex = curKey ? Math.max(0, ordered.findIndex((t) => trackKey(t) === curKey)) : 0;
+            syncQueueToServer();
+            renderQueue();
+            toast(`Queue sequenced: ${FLOW_LABELS[nextMode] || nextMode}`, "ok");
+          } catch (err) { toast(err.message, "err"); }
+        }
+
         async function flowSortTracks(tracks, mode) {
           const list = (tracks || []).map(normalizeTrack).filter(Boolean);
-          if (list.length <= 1 || !mode) return list;
+          if (list.length <= 1 || !mode || mode === "default") return list;
           const res = await api("/api/sonic/flow", {
             method: "POST",
             body: { tracks: list, mode, seedTrackId: state.currentTrack?.id || null }
           });
           return Array.isArray(res.tracks) ? res.tracks.map(normalizeTrack).filter(Boolean) : list;
+        }
+
+        /* ── Global Pro Studio DSP Presets ────────────────────────────── */
+        async function loadDspPresets() {
+          try {
+            const res = await api("/api/dsp-presets");
+            state.dspPresets = Array.isArray(res.presets) ? res.presets : [];
+            renderUserDspPresets();
+          } catch {}
+        }
+
+        function renderUserDspPresets() {
+          const wrap = $("userDspPresetsRow");
+          if (!wrap) return;
+          if (!state.dspPresets.length) {
+            wrap.innerHTML = "";
+            return;
+          }
+          wrap.innerHTML = state.dspPresets.map((p) => `
+            <span class="dsp-preset-chip">
+              <button type="button" data-load-dsp="${escHtml(p.id)}" style="background:transparent;border:none;color:inherit;font:inherit;cursor:pointer;padding:0;">${escHtml(p.name)}</button>
+              <button type="button" class="dsp-preset-del" data-del-dsp="${escHtml(p.id)}" title="Delete preset" style="background:transparent;border:none;">&times;</button>
+            </span>
+          `).join("");
+          wrap.querySelectorAll("[data-load-dsp]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const p = state.dspPresets.find((x) => x.id === btn.dataset.loadDsp);
+              if (!p?.settings) return;
+              const s = p.settings;
+              await sendAudioSettings(s);
+              if (Array.isArray(s.eqBands)) {
+                state.eqBands = normalizeEq10(s.eqBands);
+                state.eqPreset = s.eqPreset || "custom";
+                syncEqVisuals();
+                await sendEqToServer();
+              }
+              toast(`Loaded DSP preset: ${p.name}`, "ok");
+            });
+          });
+          wrap.querySelectorAll("[data-del-dsp]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              try {
+                const res = await api(`/api/dsp-presets/${encodeURIComponent(btn.dataset.delDsp)}`, { method: "DELETE" });
+                state.dspPresets = Array.isArray(res.presets) ? res.presets : [];
+                renderUserDspPresets();
+                toast("Deleted DSP preset", "info");
+              } catch (err) { toast(err.message, "err"); }
+            });
+          });
         }
 
         /* ── 9. Liner Notes & Song Lore (MusicBrainz + Wikipedia) ─────── */
@@ -10359,6 +11469,16 @@
 
         function renderLoreUI() {
           const lore = state.loreData;
+          const scopeLabel = lore?.summaryScope === "track"
+            ? "ABOUT THIS TRACK"
+            : lore?.summaryScope === "artist"
+              ? "ABOUT THE ARTIST"
+              : lore?.summaryScope === "album"
+                ? "ABOUT THE ALBUM"
+                : "BACKGROUND & NOTES";
+          const artistDisplay = lore?.artistEn && lore.artist && lore.artistEn.toLowerCase() !== lore.artist.toLowerCase()
+            ? `${lore.artist} · ${lore.artistEn}`
+            : (lore?.artist || "");
           const html = !lore
             ? `<div class="queue-empty"><i class="ph ph-book-open-text" style="font-size:22px;"></i><span>Play a track to fetch MusicBrainz &amp; Wikipedia liner notes.</span></div>`
             : `
@@ -10367,7 +11487,7 @@
                   ${lore.thumbnail ? `<img src="${escHtml(lore.thumbnail)}" alt="" style="width:48px;height:48px;border-radius:var(--r-sm);object-fit:cover;border:1px solid var(--border-subtle);" />` : ""}
                   <div style="min-width:0;">
                     <div style="font-family:var(--font-display);font-weight:700;font-size:15px;">${escHtml(lore.title || "")}</div>
-                    <div style="font-size:12px;color:var(--text-secondary);">${escHtml(lore.artist || "")}</div>
+                    <div style="font-size:12px;color:var(--text-secondary);">${escHtml(artistDisplay)}</div>
                   </div>
                 </div>
                 <div class="lore-meta-grid">
@@ -10379,8 +11499,8 @@
                 ${Array.isArray(lore.tags) && lore.tags.length ? `<div class="lore-tag-row">${lore.tags.map((t) => `<span class="ver-badge">${escHtml(t)}</span>`).join("")}</div>` : ""}
               </div>
               <div class="hw-panel-card" style="gap:8px;">
-                <span class="mono" style="font-size:10px;color:var(--text-muted);letter-spacing:0.08em;">BACKGROUND &amp; NOTES</span>
-                <div style="font-size:12.5px;line-height:1.58;color:var(--text-primary);">${escHtml(lore.summary || "No Wikipedia summary matched this artist or recording yet.")}</div>
+                <span class="mono" style="font-size:10px;color:var(--text-muted);letter-spacing:0.08em;">${scopeLabel}</span>
+                <div style="font-size:12.5px;line-height:1.58;color:var(--text-primary);">${escHtml(lore.summary || "No verified Wikipedia summary matched this artist or recording yet.")}</div>
                 ${lore.wikiUrl ? `<a href="${escHtml(lore.wikiUrl)}" target="_blank" rel="noopener noreferrer" class="link-arrow" style="width:fit-content;"><span>Read on Wikipedia</span><span class="arr">&rarr;</span></a>` : ""}
               </div>
             `;
@@ -10581,7 +11701,7 @@
             ["rain", "vinyl", "brown", "fireplace", "cafe"].forEach((k) => atmosEngine.setLevel(k, 0));
           });
 
-          // Pro DSP Rack & AutoEQ & Per-Track Memory
+          // Pro DSP Rack & AutoEQ & Sliders & Global Presets & Per-Track Memory
           $("autoEqSelect")?.addEventListener("change", (e) => {
             sendAudioSettings({ autoEqProfile: e.target.value });
           });
@@ -10591,6 +11711,104 @@
               sendAudioSettings({ [key]: !state[key] });
             });
           });
+
+          const bindDspSlider = (sliderId, propKey, autoEnableKey = null) => {
+            let t = null;
+            $(sliderId)?.addEventListener("input", (e) => {
+              const val = Number(e.target.value);
+              state[propKey] = val;
+              if (autoEnableKey && !state[autoEnableKey]) state[autoEnableKey] = true;
+              syncAudioStudioControls();
+              clearTimeout(t);
+              t = setTimeout(() => {
+                const payload = { [propKey]: val };
+                if (autoEnableKey) payload[autoEnableKey] = true;
+                sendAudioSettings(payload);
+              }, 90);
+            });
+          };
+          bindDspSlider("crossfeedStrengthSlider", "crossfeedStrength", "crossfeed");
+          bindDspSlider("vocalCutStrengthSlider", "vocalCutStrength", "vocalReduction");
+          bindDspSlider("lofiGritSlider", "lofiGrit", "lofiCassette");
+          bindDspSlider("orbitSpeedSlider", "orbitSpeed", "orbit8d");
+          bindDspSlider("subBassSlider", "subBassBoost");
+          bindDspSlider("vocalPresenceSlider", "vocalPresence");
+          bindDspSlider("tubeWarmthSlider", "tubeWarmth");
+          bindDspSlider("compressorSlider", "compressorPunch");
+          bindDspSlider("stereoWidthSlider", "stereoWidth");
+          bindDspSlider("preampSlider", "preampDb");
+          bindDspSlider("balanceSlider", "stereoBalance");
+
+          $("resetDspRackBtn")?.addEventListener("click", async () => {
+            await sendAudioSettings({ resetDspRack: true });
+            applyEqPreset("flat");
+            toast("Pro DSP Rack reset to flat reference", "info");
+          });
+
+          document.querySelectorAll("#studioQuickPresets [data-rack-preset]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const preset = STUDIO_QUICK_PRESETS[btn.dataset.rackPreset];
+              if (!preset) return;
+              await sendAudioSettings(preset.audio);
+              if (preset.eqBands) {
+                state.eqBands = normalizeEq10(preset.eqBands);
+                state.eqPreset = preset.eqPreset || "custom";
+                syncEqVisuals();
+                await sendEqToServer();
+              }
+              toast(`Applied Studio Rack: ${preset.label}`, "ok");
+            });
+          });
+
+          $("saveDspPresetForm")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const inp = $("dspPresetNameInput");
+            const name = (inp?.value || "").trim();
+            if (!name) return triggerShake(inp);
+            try {
+              const res = await api("/api/dsp-presets", {
+                method: "POST",
+                body: {
+                  name,
+                  settings: {
+                    speed: state.speed,
+                    pitchSemitones: state.pitchSemitones,
+                    pitchCorrection: state.pitchCorrection,
+                    reverbMix: state.reverbMix,
+                    reverbDelay: state.reverbDelay,
+                    reverbDecay: state.reverbDecay,
+                    eqPreset: state.eqPreset,
+                    eqBands: state.eqBands,
+                    autoEqProfile: state.autoEqProfile,
+                    preampDb: state.preampDb,
+                    stereoBalance: state.stereoBalance,
+                    monoDownmix: state.monoDownmix,
+                    stereoWidth: state.stereoWidth,
+                    haasWidener: state.haasWidener,
+                    subBassBoost: state.subBassBoost,
+                    vocalPresence: state.vocalPresence,
+                    tubeWarmth: state.tubeWarmth,
+                    compressorPunch: state.compressorPunch,
+                    crossfeed: state.crossfeed,
+                    crossfeedStrength: state.crossfeedStrength,
+                    vocalReduction: state.vocalReduction,
+                    vocalCutStrength: state.vocalCutStrength,
+                    lofiCassette: state.lofiCassette,
+                    lofiGrit: state.lofiGrit,
+                    orbit8d: state.orbit8d,
+                    orbitSpeed: state.orbitSpeed,
+                    vibe: state.vibe,
+                    loudnorm: state.loudnorm
+                  }
+                }
+              });
+              state.dspPresets = Array.isArray(res.presets) ? res.presets : [];
+              renderUserDspPresets();
+              inp.value = "";
+              toast(`Saved global DSP preset: ${name}`, "ok");
+            } catch (err) { toast(err.message, "err"); }
+          });
+
           $("rememberTrackBtn")?.addEventListener("click", async () => {
             if (!state.currentTrack?.id) { toast("Play a track first", "info"); return; }
             const tid = state.currentTrack.id;
@@ -10613,10 +11831,23 @@
                     eqPreset: state.eqPreset,
                     eqBands: state.eqBands,
                     autoEqProfile: state.autoEqProfile,
+                    preampDb: state.preampDb,
+                    stereoBalance: state.stereoBalance,
+                    monoDownmix: state.monoDownmix,
+                    stereoWidth: state.stereoWidth,
+                    haasWidener: state.haasWidener,
+                    subBassBoost: state.subBassBoost,
+                    vocalPresence: state.vocalPresence,
+                    tubeWarmth: state.tubeWarmth,
+                    compressorPunch: state.compressorPunch,
                     crossfeed: state.crossfeed,
+                    crossfeedStrength: state.crossfeedStrength,
                     vocalReduction: state.vocalReduction,
+                    vocalCutStrength: state.vocalCutStrength,
                     lofiCassette: state.lofiCassette,
+                    lofiGrit: state.lofiGrit,
                     orbit8d: state.orbit8d,
+                    orbitSpeed: state.orbitSpeed,
                     vibe: state.vibe,
                     loudnorm: state.loudnorm
                   }
@@ -10737,31 +11968,49 @@
             toggleHighlightsReel(tracks);
           });
 
-          // Sonic Flow Sequencer
-          $("queueFlowSelect")?.addEventListener("change", async (e) => {
-            const mode = e.target.value;
-            e.target.value = "";
-            if (!mode || state.queue.length < 2) return;
-            try {
-              const ordered = await flowSortTracks(state.queue, mode);
-              const curKey = trackKey(state.currentTrack);
-              state.queue = ordered;
-              state.queueIndex = curKey ? Math.max(0, ordered.findIndex((t) => trackKey(t) === curKey)) : 0;
-              syncQueueToServer();
-              renderQueue();
-              toast(`Queue sequenced: ${mode.toUpperCase()} flow`, "ok");
-            } catch (err) { toast(err.message, "err"); }
+          // Sonic Flow Sequencer (Custom Studio Dropdowns)
+          $("queueFlowTrigger")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const wrap = $("queueFlowDropdown");
+            const wasOpen = wrap?.classList.contains("open");
+            closeAllPopovers();
+            if (!wasOpen) wrap?.classList.add("open");
           });
-          $("plFlowSelect")?.addEventListener("change", async (e) => {
-            const mode = e.target.value;
-            e.target.value = "";
-            const tracks = state.openPlaylist?.tracks || [];
-            if (!mode || tracks.length < 2) return;
-            try {
-              const ordered = await flowSortTracks(tracks, mode);
-              queueMany(ordered, true);
-              toast(`Playing ${mode.toUpperCase()} sonic flow`, "ok");
-            } catch (err) { toast(err.message, "err"); }
+          document.querySelectorAll("#queueFlowDropdown [data-queue-flow]").forEach((opt) => {
+            opt.addEventListener("click", (e) => {
+              e.stopPropagation();
+              applyQueueFlowMode(opt.dataset.queueFlow);
+            });
+          });
+
+          $("plFlowTrigger")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const wrap = $("plFlowDropdown");
+            const wasOpen = wrap?.classList.contains("open");
+            closeAllPopovers();
+            if (!wasOpen) wrap?.classList.add("open");
+          });
+          document.querySelectorAll("#plFlowDropdown [data-pl-flow]").forEach((opt) => {
+            opt.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              const mode = opt.dataset.plFlow || "default";
+              state.plFlowMode = mode;
+              syncFlowDropdownUI();
+              $("plFlowDropdown")?.classList.remove("open");
+              const tracks = state.openPlaylist?.tracks || [];
+              if (!tracks.length) return;
+              if (mode === "default") {
+                queueMany(tracks, true);
+                toast("Playing playlist in default order", "info");
+                return;
+              }
+              if (tracks.length < 2) return;
+              try {
+                const ordered = await flowSortTracks(tracks, mode);
+                queueMany(ordered, true);
+                toast(`Playing ${FLOW_LABELS[mode] || mode} sonic flow`, "ok");
+              } catch (err) { toast(err.message, "err"); }
+            });
           });
 
           // Smart Auto-Mixes Refresh
@@ -10780,14 +12029,15 @@
             });
           });
 
-          // Lyrics Offline Romanization & Shareable Lyric Card Designer
+          // Lyrics Full-Script Romanization & Shareable Lyric Card Designer
           [$("lyricsRomBtn"), $("stageRomBtn")].forEach((btn) => {
             btn?.addEventListener("click", () => {
               state.lyricsRomEnabled = !state.lyricsRomEnabled;
               lsSet("rq_lyrics_rom", state.lyricsRomEnabled);
               syncLyricsRomUI();
               renderLyrics();
-              toast(`Offline Romanization: ${state.lyricsRomEnabled ? "ON" : "OFF"}`, "info");
+              if (state.lyricsRomEnabled) fetchFullRomanizationForCurrentLyrics();
+              toast(`Lyrics Romanization: ${state.lyricsRomEnabled ? "ON" : "OFF"}`, "info");
             });
           });
           [$("lyricsCardBtn"), $("stageCardBtn")].forEach((btn) => {
@@ -10795,17 +12045,125 @@
           });
           $("closeLyricCardBtn")?.addEventListener("click", () => $("lyricCardModal").classList.remove("open"));
           $("lyricCardModal")?.addEventListener("click", (e) => { if (e.target === $("lyricCardModal")) $("lyricCardModal").classList.remove("open"); });
-          document.querySelectorAll("#cardThemeChips [data-card-theme]").forEach((btn) => {
+
+          document.querySelectorAll("#cardRatioChips [data-card-ratio]").forEach((btn) => {
             btn.addEventListener("click", () => {
-              state.cardTheme = btn.dataset.cardTheme;
-              document.querySelectorAll("#cardThemeChips [data-card-theme]").forEach((b) => b.classList.toggle("active", b.dataset.cardTheme === state.cardTheme));
+              state.cardRatio = btn.dataset.cardRatio;
+              syncLyricCardControlsUI();
               renderLyricCardCanvas();
             });
           });
-          $("cardIncludeRomToggle")?.addEventListener("click", () => {
-            state.cardIncludeRom = !state.cardIncludeRom;
-            $("cardIncludeRomToggle").classList.toggle("on", state.cardIncludeRom);
+          document.querySelectorAll("#cardThemeChips [data-card-theme]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.cardTheme = btn.dataset.cardTheme;
+              syncLyricCardControlsUI();
+              renderLyricCardCanvas();
+            });
+          });
+          document.querySelectorAll("#cardFontChips [data-card-font]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.cardFont = btn.dataset.cardFont;
+              syncLyricCardControlsUI();
+              renderLyricCardCanvas();
+            });
+          });
+          document.querySelectorAll("#cardAlignChips [data-card-align]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.cardAlign = btn.dataset.cardAlign;
+              syncLyricCardControlsUI();
+              renderLyricCardCanvas();
+            });
+          });
+          document.querySelectorAll("#cardAccentSwatches [data-card-accent]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.cardAccent = btn.dataset.cardAccent;
+              if (state.cardAccent && $("cardAccentPicker")) $("cardAccentPicker").value = state.cardAccent;
+              syncLyricCardControlsUI();
+              renderLyricCardCanvas();
+            });
+          });
+          $("cardAccentPicker")?.addEventListener("input", (e) => {
+            state.cardAccent = e.target.value;
+            syncLyricCardControlsUI();
             renderLyricCardCanvas();
+          });
+          $("cardFontSizeSlider")?.addEventListener("input", (e) => {
+            state.cardFontSize = Number(e.target.value);
+            syncLyricCardControlsUI();
+            renderLyricCardCanvas();
+          });
+          $("cardBlurSlider")?.addEventListener("input", (e) => {
+            state.cardBgBlur = Number(e.target.value);
+            renderLyricCardCanvas();
+          });
+          $("cardDimSlider")?.addEventListener("input", (e) => {
+            state.cardBgDim = Number(e.target.value);
+            renderLyricCardCanvas();
+          });
+          $("cardCustomText")?.addEventListener("input", (e) => {
+            state.cardCustomText = e.target.value;
+            renderLyricCardCanvas();
+          });
+          $("cardClearCustomTextBtn")?.addEventListener("click", () => {
+            state.cardCustomText = "";
+            if ($("cardCustomText")) $("cardCustomText").value = "";
+            renderLyricCardCanvas();
+          });
+          $("cardCustomNoteInput")?.addEventListener("input", (e) => {
+            state.cardCustomNote = e.target.value;
+            renderLyricCardCanvas();
+          });
+          $("cardBgUploadInput")?.addEventListener("change", (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              const img = new Image();
+              img.onload = () => {
+                state.cardBgImage = img;
+                syncLyricCardControlsUI();
+                renderLyricCardCanvas();
+                toast("Loaded custom card background image", "ok");
+              };
+              img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+            e.target.value = "";
+          });
+          $("cardClearBgBtn")?.addEventListener("click", () => {
+            state.cardBgImage = null;
+            syncLyricCardControlsUI();
+            renderLyricCardCanvas();
+          });
+
+          const bindCardToggle = (id, key, extra) => {
+            $(id)?.addEventListener("click", () => {
+              state[key] = !state[key];
+              syncLyricCardControlsUI();
+              if (extra) extra();
+              renderLyricCardCanvas();
+            });
+          };
+          bindCardToggle("cardIncludeRomToggle", "cardIncludeRom", () => {
+            if (state.cardIncludeRom) fetchFullRomanizationForCurrentLyrics();
+          });
+          bindCardToggle("cardShowArtToggle", "cardShowArt");
+          bindCardToggle("cardShowBpmToggle", "cardShowBpm");
+          bindCardToggle("cardShowBrandToggle", "cardShowBrand");
+          bindCardToggle("cardShowGridToggle", "cardShowGrid");
+          bindCardToggle("cardShowQuoteToggle", "cardShowQuote");
+
+          $("copyLyricCardBtn")?.addEventListener("click", async () => {
+            const canvas = $("lyricCardPreview");
+            if (!canvas) return;
+            try {
+              const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+              if (!blob || !navigator.clipboard?.write) throw new Error("Clipboard PNG copy unsupported");
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+              toast("Copied Hi-Res Lyric Card to clipboard", "ok");
+            } catch (err) {
+              toast(`Copy failed (${err.message}) — use Download PNG`, "info");
+            }
           });
           $("downloadLyricCardBtn")?.addEventListener("click", () => {
             const canvas = $("lyricCardPreview");
@@ -10813,7 +12171,7 @@
             try {
               const a = document.createElement("a");
               const safeTitle = String(state.currentTrack?.title || "resonance-card").replace(/[^a-z0-9-_]+/gi, "-").slice(0, 42);
-              a.download = `${safeTitle}-lyric-card.png`;
+              a.download = `${safeTitle}-${state.cardRatio.replace(":", "x")}-lyric-card.png`;
               a.href = canvas.toDataURL("image/png");
               a.click();
               toast("Downloaded Hi-Res Lyric Card PNG", "ok");
@@ -10862,6 +12220,7 @@
           bindAiKeyModalEvents();
           bindProFeaturesEvents();
           syncLyricsRomUI();
+          syncFlowDropdownUI();
           syncAtmosphereUI();
           renderHotCuesUI();
           updateTransportTogglesUI();
@@ -10883,6 +12242,7 @@
           loadQueue();
           loadAiKeyStatus();
           loadAutoEqProfiles();
+          loadDspPresets();
           loadFeatureSettings();
           loadSmartMixes();
           loadLocalAndOffline(true);

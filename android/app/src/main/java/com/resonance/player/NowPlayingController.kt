@@ -35,6 +35,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -88,6 +89,7 @@ class NowPlayingController(
         fun onOpenLinerNotes()
         fun onOpenLyricCard()
         fun onApplySonicFlow(mode: String)
+        fun getActiveSonicFlow(): String
         fun onToggleHighlightsReel()
         fun isHighlightsReelActive(): Boolean
         fun isAtmosphereActive(): Boolean
@@ -1387,34 +1389,54 @@ class NowPlayingController(
                 marginEnd = dp(8)
             }
         }
-        val flowChip = TextView(ctx).apply {
-            text = "Flow"
-            setTextColor(cText)
+        lateinit var flowChip: TextView
+        fun refreshFlowChipLabel() {
+            val mode = callbacks.getActiveSonicFlow()
+            val lbl = when (mode) {
+                "arc" -> "Arc"
+                "warmup" -> "Warm-Up"
+                "winddown" -> "Wind-Down"
+                "similar" -> "Similar"
+                else -> "Flow"
+            }
+            val active = mode != "default" && mode.isNotBlank()
+            flowChip.text = lbl
+            flowChip.setTextColor(if (active) Color.WHITE else cText)
+            flowChip.background = if (active) {
+                MobileUiKit.pillDrawable(ctx, cAccent, Color.TRANSPARENT, 999)
+            } else {
+                MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
+            }
+        }
+        flowChip = TextView(ctx).apply {
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
-            background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
             setPadding(dp(11), dp(6), dp(11), dp(6))
             MobileUiKit.attachSpringPress(this, 0.93f)
             setOnClickListener { anchor ->
                 val pop = PopupMenu(ctx, anchor)
-                pop.menu.add(0, 1, 0, "Sonic Arc (Chill -> Peak -> Cool)")
-                pop.menu.add(0, 2, 1, "Warm-Up (Rising Energy)")
-                pop.menu.add(0, 3, 2, "Wind-Down (Cooling Energy)")
-                pop.menu.add(0, 4, 3, "Sonic Neighbors (4D Similar)")
+                pop.menu.add(0, 0, 0, "Default Order")
+                pop.menu.add(0, 1, 1, "Energy Arc (Chill -> Peak -> Cool)")
+                pop.menu.add(0, 2, 2, "Warm-Up (Rising Energy)")
+                pop.menu.add(0, 3, 3, "Wind-Down (Cooling Energy)")
+                pop.menu.add(0, 4, 4, "Similar Vibe (4D Match)")
                 pop.setOnMenuItemClickListener { item ->
                     val mode = when (item.itemId) {
+                        0 -> "default"
                         1 -> "arc"
                         2 -> "warmup"
                         3 -> "winddown"
                         else -> "similar"
                     }
                     callbacks.onApplySonicFlow(mode)
+                    refreshFlowChipLabel()
                     refreshQueueList()
                     true
                 }
                 pop.show()
             }
         }
+        refreshFlowChipLabel()
         val reelChip = TextView(ctx).apply {
             text = "Reel"
             setTextColor(if (callbacks.isHighlightsReelActive()) Color.WHITE else cText)
@@ -2356,10 +2378,22 @@ class NowPlayingController(
         lyricsOffsetPill?.visibility = if (res.synced) View.VISIBLE else View.GONE
         updateOffsetPillText()
 
-        res.lines.forEach { line ->
+        val romCacheKey = "$trId::${res.lines.size}"
+        val onlineRomList = if (romOn) Romanizer.getCachedOnline(romCacheKey, res.lines.size) else null
+        if (romOn && onlineRomList == null && res.lines.any { Romanizer.hasNonLatinScript(it.text) }) {
+            scope.launch {
+                val fetched = Romanizer.romanizeLinesOnline(res.lines.map { it.text }, romCacheKey)
+                if (fetched.size == res.lines.size && callbacks.getCurrentTrack()?.id.orEmpty() == trId && callbacks.isRomanizationEnabled()) {
+                    lastRenderedLyricsKey = ""
+                    refreshLyricsView(force = true)
+                }
+            }
+        }
+
+        res.lines.forEachIndexed { idx, line ->
             val isInstrumental = line.text.isEmpty()
-            val romLine = if (!isInstrumental && romOn && Romanizer.hasNonLatinCjk(line.text)) {
-                Romanizer.romanize(line.text)
+            val romLine = if (!isInstrumental && romOn && Romanizer.hasNonLatinScript(line.text)) {
+                onlineRomList?.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: Romanizer.romanize(line.text)
             } else ""
             val displayText: CharSequence = if (isInstrumental) {
                 "•  •  •"

@@ -175,7 +175,10 @@ object StudioSheets {
         featureStore: FeatureStore,
         onDspChanged: (AudioDspSettings) -> Unit
     ) {
-        var dsp = initialDsp.copy(eqBands = initialDsp.eqBands.copyOf())
+        val initBands10 = if (initialDsp.eqBands.size == 10) initialDsp.eqBands.copyOf() else IntArray(10) { i ->
+            if (initialDsp.eqBands.size == 5) initialDsp.eqBands[i / 2] else initialDsp.eqBands.getOrElse(i) { 0 }
+        }
+        var dsp = initialDsp.copy(eqBands = initBands10)
         val dialog = MobileUiKit.createStyledBottomSheet(ctx, theme.cPanel, MobileUiKit.withAlpha(theme.cText, 60)) { rootCol, dlg ->
             val hdr = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -197,7 +200,7 @@ object StudioSheets {
             })
             rootCol.addView(hdr)
 
-            val maxH = (ctx.resources.displayMetrics.heightPixels * 0.74f).toInt()
+            val maxH = (ctx.resources.displayMetrics.heightPixels * 0.78f).toInt()
             val scroll = ScrollView(ctx).apply {
                 isVerticalScrollBarEnabled = false
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH)
@@ -207,20 +210,60 @@ object StudioSheets {
                 setPadding(0, dp(ctx, 4), 0, dp(ctx, 18))
             }
 
-            val speedLbl = TextView(ctx).apply { setTextColor(theme.cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val pitchLbl = TextView(ctx).apply { setTextColor(theme.cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val revLbl = TextView(ctx).apply { setTextColor(theme.cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val speedBar = SeekBar(ctx).apply { max = 150; MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder) }
-            val pitchBar = SeekBar(ctx).apply { max = 48; MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder) }
-            val revBar = SeekBar(ctx).apply { max = 100; MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder) }
+            fun makeMonoLabel() = TextView(ctx).apply {
+                setTextColor(theme.cAccent); textSize = 11f; typeface = Typeface.MONOSPACE
+                setPadding(dp(ctx, 4), dp(ctx, 8), 0, dp(ctx, 2))
+            }
+            fun makeSeek(maxVal: Int) = SeekBar(ctx).apply {
+                max = maxVal
+                MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder)
+            }
+
+            val speedLbl = makeMonoLabel()
+            val pitchLbl = makeMonoLabel()
+            val revLbl = makeMonoLabel()
+            val speedBar = makeSeek(150)
+            val pitchBar = makeSeek(48)
+            val revBar = makeSeek(100)
+
+            val preampLbl = makeMonoLabel()
+            val widthLbl = makeMonoLabel()
+            val balLbl = makeMonoLabel()
+            val subLbl = makeMonoLabel()
+            val vocAirLbl = makeMonoLabel()
+            val tubeLbl = makeMonoLabel()
+            val compLbl = makeMonoLabel()
+            val cfStrLbl = makeMonoLabel()
+            val vcStrLbl = makeMonoLabel()
+            val lofiGritLbl = makeMonoLabel()
+            val orbitSpdLbl = makeMonoLabel()
+
+            val preampBar = makeSeek(48)   // -12..+12 in 0.5 dB
+            val widthBar = makeSeek(200)   // 0..200%
+            val balBar = makeSeek(40)      // -1..+1 in 0.05
+            val subBar = makeSeek(100)
+            val vocAirBar = makeSeek(100)
+            val tubeBar = makeSeek(100)
+            val compBar = makeSeek(100)
+            val cfStrBar = makeSeek(90)    // 10..100
+            val vcStrBar = makeSeek(80)    // 20..100
+            val lofiGritBar = makeSeek(90) // 10..100
+            val orbitSpdBar = makeSeek(55) // 0.05..0.60
+
             lateinit var tapeBtn: TextView
+            lateinit var cfToggleSync: (Boolean) -> Unit
+            lateinit var karaToggleSync: (Boolean) -> Unit
+            lateinit var lofiToggleSync: (Boolean) -> Unit
+            lateinit var orbitToggleSync: (Boolean) -> Unit
+            lateinit var haasToggleSync: (Boolean) -> Unit
+            lateinit var monoToggleSync: (Boolean) -> Unit
 
             val vibeBtns = mutableListOf<Pair<String, TextView>>()
             val eqPresetBtns = mutableListOf<Pair<String, TextView>>()
             val autoEqBtns = mutableListOf<Pair<String, TextView>>()
             val xfadeBtns = mutableListOf<Pair<Int, TextView>>()
             val eqBandBars = mutableListOf<Pair<TextView, SeekBar>>()
-            val eqFreqLabels = arrayOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+            val eqFreqLabels = arrayOf("32Hz", "64Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
 
             fun syncUi() {
                 speedLbl.text = "PLAYBACK SPEED · ${String.format("%.2fx", dsp.speed)}"
@@ -229,6 +272,44 @@ object StudioSheets {
                 speedBar.progress = ((dsp.speed - 0.5f) * 100f).toInt().coerceIn(0, 150)
                 pitchBar.progress = ((dsp.pitchSemitones + 12f) * 2f).toInt().coerceIn(0, 48)
                 revBar.progress = dsp.reverbMix.coerceIn(0, 100)
+
+                preampLbl.text = "MASTER PREAMP · ${if (dsp.preampDb > 0) "+" else ""}${String.format("%.1f", dsp.preampDb)} dB"
+                preampBar.progress = ((dsp.preampDb + 12f) * 2f).toInt().coerceIn(0, 48)
+                widthLbl.text = "STEREO WIDTH · ${dsp.stereoWidth}%"
+                widthBar.progress = dsp.stereoWidth.coerceIn(0, 200)
+                val balTxt = when {
+                    kotlin.math.abs(dsp.stereoBalance) < 0.03f -> "CENTER"
+                    dsp.stereoBalance < 0f -> "L ${(kotlin.math.abs(dsp.stereoBalance) * 100).roundToInt()}%"
+                    else -> "R ${(dsp.stereoBalance * 100).roundToInt()}%"
+                }
+                balLbl.text = "STEREO BALANCE · $balTxt"
+                balBar.progress = ((dsp.stereoBalance + 1f) * 20f).roundToInt().coerceIn(0, 40)
+
+                subLbl.text = "SUB-BASS ENHANCER · ${dsp.subBassBoost}%"
+                subBar.progress = dsp.subBassBoost.coerceIn(0, 100)
+                vocAirLbl.text = "VOCAL PRESENCE & AIR · ${dsp.vocalPresence}%"
+                vocAirBar.progress = dsp.vocalPresence.coerceIn(0, 100)
+                tubeLbl.text = "TUBE WARMTH · ${dsp.tubeWarmth}%"
+                tubeBar.progress = dsp.tubeWarmth.coerceIn(0, 100)
+                compLbl.text = "COMPRESSOR PUNCH · ${dsp.compressorPunch}%"
+                compBar.progress = dsp.compressorPunch.coerceIn(0, 100)
+
+                cfStrLbl.text = "CROSSFEED STRENGTH · ${dsp.crossfeedStrength}%"
+                cfStrBar.progress = (dsp.crossfeedStrength - 10).coerceIn(0, 90)
+                vcStrLbl.text = "VOCAL CUT DEPTH · ${dsp.vocalCutStrength}%"
+                vcStrBar.progress = (dsp.vocalCutStrength - 20).coerceIn(0, 80)
+                lofiGritLbl.text = "LO-FI TAPE GRIT · ${dsp.lofiGrit}%"
+                lofiGritBar.progress = (dsp.lofiGrit - 10).coerceIn(0, 90)
+                orbitSpdLbl.text = "8D ORBIT SPEED · ${String.format("%.2f", dsp.orbitSpeed)} Hz"
+                orbitSpdBar.progress = ((dsp.orbitSpeed - 0.05f) * 100f).roundToInt().coerceIn(0, 55)
+
+                cfToggleSync(dsp.crossfeed)
+                karaToggleSync(dsp.vocalReduction)
+                lofiToggleSync(dsp.lofiCassette)
+                orbitToggleSync(dsp.orbit8d)
+                haasToggleSync(dsp.haasWidener)
+                monoToggleSync(dsp.monoDownmix)
+
                 tapeBtn.text = if (dsp.tapeLink) "Tape Pitch Link: ON" else "Tape Pitch Link: OFF"
                 tapeBtn.setTextColor(if (dsp.tapeLink) Color.WHITE else theme.cText)
                 tapeBtn.background = MobileUiKit.pillDrawable(ctx, if (dsp.tapeLink) theme.cAccent else theme.cInset, theme.cBorder, 999)
@@ -267,8 +348,163 @@ object StudioSheets {
                 syncUi()
             }
 
-            // Vibes
-            col.addView(sectionLabel(ctx, theme, "VIBE PRESETS", topDp = 4))
+            // Global Studio Rack Presets (Built-in + User Saved)
+            col.addView(sectionLabel(ctx, theme, "STUDIO RACK PRESETS", topDp = 4))
+            val quickScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
+            val quickRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val quickSpecs = listOf(
+                "Flat Ref" to dsp.copy(preampDb = 0f, stereoBalance = 0f, monoDownmix = false, stereoWidth = 100, haasWidener = false, subBassBoost = 0, vocalPresence = 0, tubeWarmth = 0, compressorPunch = 0, crossfeed = false, vocalReduction = false, lofiCassette = false, orbit8d = false, eqPreset = "flat", eqBands = IntArray(10)),
+                "Vocal Air" to dsp.copy(stereoWidth = 112, subBassBoost = 12, vocalPresence = 58, tubeWarmth = 18, compressorPunch = 22, vocalReduction = false, eqPreset = "vocal", eqBands = intArrayOf(-2, -1, 0, 1, 3, 4, 5, 4, 2, 1)),
+                "Club Sub" to dsp.copy(stereoWidth = 125, subBassBoost = 68, vocalPresence = 20, tubeWarmth = 16, compressorPunch = 48, vocalReduction = false, eqPreset = "bass", eqBands = intArrayOf(7, 6, 4, 2, 0, -1, -1, 0, 1, 2)),
+                "Warm Vinyl" to dsp.copy(stereoWidth = 105, subBassBoost = 24, vocalPresence = 12, tubeWarmth = 64, compressorPunch = 25, crossfeed = true, crossfeedStrength = 45, vocalReduction = false, eqPreset = "warm", eqBands = intArrayOf(4, 4, 3, 2, 1, 0, -1, -2, -3, -3)),
+                "Concert 3D" to dsp.copy(stereoWidth = 140, haasWidener = true, subBassBoost = 25, vocalPresence = 28, tubeWarmth = 15, compressorPunch = 20, reverbMix = 28, vocalReduction = false, eqPreset = "acoustic", eqBands = intArrayOf(2, 2, 1, 1, 2, 1, 2, 3, 3, 2))
+            )
+            for ((label, presetVal) in quickSpecs) {
+                quickRow.addView(pillBtn(ctx, theme, label, false) {
+                    dsp = presetVal.copy(eqBands = presetVal.eqBands.copyOf(), perTrackMemory = dsp.perTrackMemory)
+                    push()
+                    Toast.makeText(ctx, "Applied $label", Toast.LENGTH_SHORT).show()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(ctx, 6)
+                    }
+                })
+            }
+            quickScroll.addView(quickRow)
+            col.addView(quickScroll)
+
+            val userPresetsRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val userPresetsScroll = HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(ctx, 6)
+                }
+            }
+            userPresetsScroll.addView(userPresetsRow)
+            fun rebuildUserPresets() {
+                userPresetsRow.removeAllViews()
+                val saved = featureStore.getDspPresets()
+                userPresetsScroll.visibility = if (saved.isEmpty()) View.GONE else View.VISIBLE
+                for (p in saved) {
+                    userPresetsRow.addView(pillBtn(ctx, theme, "${p.name} ✕", false) {
+                        dsp = p.settings.copy(eqBands = p.settings.eqBands.copyOf(), perTrackMemory = dsp.perTrackMemory)
+                        push()
+                        Toast.makeText(ctx, "Loaded ${p.name}", Toast.LENGTH_SHORT).show()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(ctx, 6)
+                        }
+                        setOnLongClickListener {
+                            featureStore.deleteDspPreset(p.id)
+                            rebuildUserPresets()
+                            Toast.makeText(ctx, "Deleted preset ${p.name}", Toast.LENGTH_SHORT).show()
+                            true
+                        }
+                    })
+                }
+            }
+            col.addView(userPresetsScroll)
+            rebuildUserPresets()
+
+            val saveRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(ctx, 6)
+                }
+            }
+            val presetNameInput = EditText(ctx).apply {
+                hint = "Save current rack as preset..."
+                setHintTextColor(theme.cSub)
+                setTextColor(theme.cText)
+                textSize = 12.5f
+                background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
+                setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(ctx, 6) }
+            }
+            saveRow.addView(presetNameInput)
+            saveRow.addView(pillBtn(ctx, theme, "Save", true) {
+                val nm = presetNameInput.text.toString().trim()
+                if (nm.isEmpty()) {
+                    Toast.makeText(ctx, "Enter a preset name", Toast.LENGTH_SHORT).show()
+                } else {
+                    featureStore.saveDspPreset(nm, dsp)
+                    presetNameInput.setText("")
+                    rebuildUserPresets()
+                    Toast.makeText(ctx, "Saved global preset: $nm", Toast.LENGTH_SHORT).show()
+                }
+            })
+            col.addView(saveRow)
+
+            // Tone Shapers & Master Stage
+            col.addView(sectionLabel(ctx, theme, "TONE SHAPERS & MASTER STAGE"))
+            subBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(subBassBoost = p); push() })
+            vocAirBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(vocalPresence = p); push() })
+            tubeBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(tubeWarmth = p); push() })
+            compBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(compressorPunch = p); push() })
+            widthBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(stereoWidth = p); push() })
+            preampBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(preampDb = (p / 2f) - 12f); push() })
+            balBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(stereoBalance = (p / 20f) - 1f); push() })
+
+            col.addView(subLbl); col.addView(subBar)
+            col.addView(vocAirLbl); col.addView(vocAirBar)
+            col.addView(tubeLbl); col.addView(tubeBar)
+            col.addView(compLbl); col.addView(compBar)
+            col.addView(widthLbl); col.addView(widthBar)
+            col.addView(preampLbl); col.addView(preampBar)
+            col.addView(balLbl); col.addView(balBar)
+
+            // Hardware Spatial & FX Switches with Real-Time Intensity Sliders
+            col.addView(sectionLabel(ctx, theme, "SPATIAL & HARDWARE DSP FX"))
+            val (cfRow, cfSync) = toggleRow(ctx, theme, "BS2B Crossfeed", "Gain-compensated natural speaker imaging", dsp.crossfeed) {
+                dsp = dsp.copy(crossfeed = it); push()
+            }
+            cfToggleSync = cfSync
+            cfStrBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(crossfeed = true, crossfeedStrength = p + 10); push() })
+
+            val (karaRow, karaSync) = toggleRow(ctx, theme, "Karaoke Vocal Cut", "Bass-preserving M/S vocal attenuation", dsp.vocalReduction) {
+                dsp = dsp.copy(vocalReduction = it); push()
+            }
+            karaToggleSync = karaSync
+            vcStrBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(vocalReduction = true, vocalCutStrength = p + 20); push() })
+
+            val (lofiRow, lofiSync) = toggleRow(ctx, theme, "Lo-Fi Cassette", "Tape bandlimit + wow/flutter + bit grit", dsp.lofiCassette) {
+                dsp = dsp.copy(lofiCassette = it); push()
+            }
+            lofiToggleSync = lofiSync
+            lofiGritBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(lofiCassette = true, lofiGrit = p + 10); push() })
+
+            val (orbitRow, orbitSync) = toggleRow(ctx, theme, "8D Orbit", "360° equal-power rotating azimuth soundstage", dsp.orbit8d) {
+                dsp = dsp.copy(orbit8d = it); push()
+            }
+            orbitToggleSync = orbitSync
+            orbitSpdBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(orbit8d = true, orbitSpeed = 0.05f + p / 100f); push() })
+
+            val (haasRow, haasSync) = toggleRow(ctx, theme, "Haas Spatial Widener", "12.5ms psychoacoustic stereo soundstage expansion", dsp.haasWidener) {
+                dsp = dsp.copy(haasWidener = it); push()
+            }
+            haasToggleSync = haasSync
+
+            val (monoRow, monoSync) = toggleRow(ctx, theme, "Mono Downmix", "Phase-accurate L+R mono summing", dsp.monoDownmix) {
+                dsp = dsp.copy(monoDownmix = it); push()
+            }
+            monoToggleSync = monoSync
+
+            val (memRow, _) = toggleRow(ctx, theme, "Per-Track Audio Memory", "Auto-save & restore DSP settings per song", featureStore.perTrackAudioMemory) {
+                featureStore.perTrackAudioMemory = it
+                dsp = dsp.copy(perTrackMemory = it)
+                push()
+            }
+            col.addView(cfRow); col.addView(cfStrLbl); col.addView(cfStrBar)
+            col.addView(karaRow); col.addView(vcStrLbl); col.addView(vcStrBar)
+            col.addView(lofiRow); col.addView(lofiGritLbl); col.addView(lofiGritBar)
+            col.addView(orbitRow); col.addView(orbitSpdLbl); col.addView(orbitSpdBar)
+            col.addView(haasRow)
+            col.addView(monoRow)
+            col.addView(memRow)
+
+            // Vibes & Speed/Pitch/Reverb
+            col.addView(sectionLabel(ctx, theme, "SPEED, PITCH & REVERB"))
             val vibeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             for ((k, lbl) in listOf("normal" to "Normal", "slowed" to "Slowed + Rev", "nightcore" to "Nightcore")) {
                 val b = TextView(ctx).apply {
@@ -307,26 +543,14 @@ object StudioSheets {
             }
             col.addView(tapeBtn)
 
-            speedBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(speed = 0.5f + p / 100f, vibe = "custom")
-                push()
-            })
-            pitchBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(pitchSemitones = (p / 2f) - 12f, vibe = "custom")
-                push()
-            })
-            revBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(reverbMix = p, vibe = "custom")
-                push()
-            })
-            col.addView(speedLbl.apply { setPadding(dp(ctx, 4), dp(ctx, 10), 0, dp(ctx, 2)) })
-            col.addView(speedBar)
-            col.addView(pitchLbl.apply { setPadding(dp(ctx, 4), dp(ctx, 6), 0, dp(ctx, 2)) })
-            col.addView(pitchBar)
-            col.addView(revLbl.apply { setPadding(dp(ctx, 4), dp(ctx, 6), 0, dp(ctx, 2)) })
-            col.addView(revBar)
+            speedBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(speed = 0.5f + p / 100f, vibe = "custom"); push() })
+            pitchBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(pitchSemitones = (p / 2f) - 12f, vibe = "custom"); push() })
+            revBar.setOnSeekBarChangeListener(simpleSeek { p -> dsp = dsp.copy(reverbMix = p, vibe = "custom"); push() })
+            col.addView(speedLbl); col.addView(speedBar)
+            col.addView(pitchLbl); col.addView(pitchBar)
+            col.addView(revLbl); col.addView(revBar)
 
-            // AutoEQ Headphone Profiles (~25 curated profiles)
+            // AutoEQ Headphone Profiles (26 curated profiles)
             col.addView(sectionLabel(ctx, theme, "AUTOEQ HEADPHONE CALIBRATION (BIQUAD IIR)"))
             val autoScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
             val autoRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -350,31 +574,6 @@ object StudioSheets {
             autoScroll.addView(autoRow)
             col.addView(autoScroll)
 
-            // Hardware Spatial & FX Switches
-            col.addView(sectionLabel(ctx, theme, "SPATIAL & HARDWARE DSP"))
-            val (cfRow, _) = toggleRow(ctx, theme, "BS2B Crossfeed", "Natural speaker-like stereo imaging for headphones", dsp.crossfeed) {
-                dsp = dsp.copy(crossfeed = it); push()
-            }
-            val (karaRow, _) = toggleRow(ctx, theme, "Karaoke Vocal Cut", "Mid/Side center vocal attenuation while keeping bass punchy", dsp.vocalReduction) {
-                dsp = dsp.copy(vocalReduction = it); push()
-            }
-            val (lofiRow, _) = toggleRow(ctx, theme, "Lo-Fi Cassette", "200Hz–4.6kHz tape bandlimit + warm soft saturation", dsp.lofiCassette) {
-                dsp = dsp.copy(lofiCassette = it); push()
-            }
-            val (orbitRow, _) = toggleRow(ctx, theme, "8D Orbit", "Smooth 0.14 Hz circular azimuth panning", dsp.orbit8d) {
-                dsp = dsp.copy(orbit8d = it); push()
-            }
-            val (memRow, _) = toggleRow(ctx, theme, "Per-Track Audio Memory", "Auto-save & restore DSP settings per song", featureStore.perTrackAudioMemory) {
-                featureStore.perTrackAudioMemory = it
-                dsp = dsp.copy(perTrackMemory = it)
-                push()
-            }
-            col.addView(cfRow)
-            col.addView(karaRow)
-            col.addView(lofiRow)
-            col.addView(orbitRow)
-            col.addView(memRow)
-
             // Crossfade
             col.addView(sectionLabel(ctx, theme, "SMOOTH CROSSFADE"))
             val xfRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -397,16 +596,18 @@ object StudioSheets {
             }
             col.addView(xfRow)
 
-            // 5-Band EQ
-            col.addView(sectionLabel(ctx, theme, "5-BAND GRAPHIC EQUALIZER"))
+            // 10-Band Studio Parametric EQ
+            col.addView(sectionLabel(ctx, theme, "10-BAND PARAMETRIC EQUALIZER"))
             val eqScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
             val eqRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             val eqMap = listOf(
-                "flat" to intArrayOf(0, 0, 0, 0, 0),
-                "bass" to intArrayOf(7, 4, 0, -1, 1),
-                "vocal" to intArrayOf(-2, 1, 5, 4, 1),
-                "warm" to intArrayOf(4, 3, 1, -2, -3),
-                "bright" to intArrayOf(-1, 0, 2, 5, 6)
+                "flat" to intArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                "bass" to intArrayOf(7, 6, 4, 2, 0, -1, -1, 0, 1, 2),
+                "vocal" to intArrayOf(-2, -1, 0, 1, 3, 4, 5, 4, 2, 1),
+                "warm" to intArrayOf(4, 4, 3, 2, 1, 0, -1, -2, -3, -3),
+                "bright" to intArrayOf(-1, -1, 0, 0, 1, 2, 4, 5, 6, 6),
+                "electronic" to intArrayOf(6, 5, 2, 0, -1, 1, 3, 4, 5, 4),
+                "acoustic" to intArrayOf(2, 2, 1, 1, 2, 1, 2, 3, 3, 2)
             )
             for ((name, bands) in eqMap) {
                 val b = TextView(ctx).apply {
@@ -428,12 +629,12 @@ object StudioSheets {
             eqScroll.addView(eqRow)
             col.addView(eqScroll)
 
-            for (i in 0 until 5) {
+            for (i in 0 until 10) {
                 val lbl = TextView(ctx).apply {
                     setTextColor(theme.cSub)
                     textSize = 11f
                     typeface = Typeface.MONOSPACE
-                    setPadding(dp(ctx, 4), dp(ctx, 8), 0, dp(ctx, 2))
+                    setPadding(dp(ctx, 4), dp(ctx, 6), 0, dp(ctx, 2))
                 }
                 val sb = SeekBar(ctx).apply {
                     max = 24
@@ -1048,85 +1249,116 @@ object StudioSheets {
             })
 
             val bodyHolder = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            bodyHolder.addView(TextView(ctx).apply {
-                text = "Querying MusicBrainz & Wikipedia..."
-                setTextColor(theme.cSub)
-                textSize = 13.5f
-                setPadding(0, dp(ctx, 16), 0, dp(ctx, 20))
-            })
-            col.addView(bodyHolder)
-
-            scope.launch {
-                val notes = LinerNotesClient.fetchLinerNotes(track, featureStore)
+            fun loadNotes(force: Boolean) {
                 bodyHolder.removeAllViews()
+                bodyHolder.addView(TextView(ctx).apply {
+                    text = "Querying MusicBrainz & Wikipedia..."
+                    setTextColor(theme.cSub)
+                    textSize = 13.5f
+                    setPadding(0, dp(ctx, 16), 0, dp(ctx, 20))
+                })
+                scope.launch {
+                    val notes = LinerNotesClient.fetchLinerNotes(track, featureStore, forceRefresh = force)
+                    bodyHolder.removeAllViews()
 
-                val metaLine = buildList {
-                    if (notes.album.isNotBlank()) add("Album: ${notes.album}")
-                    if (notes.releaseYear.isNotBlank()) add("Year: ${notes.releaseYear}")
-                    if (notes.label.isNotBlank()) add("Label: ${notes.label}")
-                }.joinToString("  ·  ")
-
-                if (metaLine.isNotBlank()) {
-                    bodyHolder.addView(TextView(ctx).apply {
-                        text = metaLine
-                        setTextColor(theme.cAccent)
-                        textSize = 12.5f
-                        setTypeface(null, Typeface.BOLD)
-                        background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
-                        setPadding(dp(ctx, 12), dp(ctx, 9), dp(ctx, 12), dp(ctx, 9))
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            bottomMargin = dp(ctx, 10)
-                        }
-                    })
-                }
-
-                if (notes.tags.isNotEmpty()) {
-                    val tagScroll = HorizontalScrollView(ctx).apply {
-                        isHorizontalScrollBarEnabled = false
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            bottomMargin = dp(ctx, 10)
-                        }
-                    }
-                    val tagRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                    for (t in notes.tags) {
-                        tagRow.addView(TextView(ctx).apply {
-                            text = "#$t"
+                    val artistLine = if (notes.artistEn.isNotBlank() && !notes.artistEn.equals(notes.artist, true)) {
+                        "${notes.artist} · ${notes.artistEn}"
+                    } else notes.artist
+                    if (notes.title.isNotBlank()) {
+                        bodyHolder.addView(TextView(ctx).apply {
+                            text = "${notes.title} — $artistLine"
                             setTextColor(theme.cText)
-                            textSize = 11.5f
-                            typeface = Typeface.MONOSPACE
-                            background = MobileUiKit.pillDrawable(ctx, theme.cInset, theme.cBorder, 999)
-                            setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5))
-                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                marginEnd = dp(ctx, 6)
+                            textSize = 14f
+                            setTypeface(null, Typeface.BOLD)
+                            setPadding(0, 0, 0, dp(ctx, 8))
+                        })
+                    }
+
+                    val metaLine = buildList {
+                        if (notes.album.isNotBlank()) add("Album: ${notes.album}")
+                        if (notes.releaseYear.isNotBlank()) add("Year: ${notes.releaseYear}")
+                        if (notes.label.isNotBlank()) add("Label: ${notes.label}")
+                    }.joinToString("  ·  ")
+
+                    if (metaLine.isNotBlank()) {
+                        bodyHolder.addView(TextView(ctx).apply {
+                            text = metaLine
+                            setTextColor(theme.cAccent)
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
+                            setPadding(dp(ctx, 12), dp(ctx, 9), dp(ctx, 12), dp(ctx, 9))
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                bottomMargin = dp(ctx, 10)
                             }
                         })
                     }
-                    tagScroll.addView(tagRow)
-                    bodyHolder.addView(tagScroll)
-                }
 
-                val sumScroll = ScrollView(ctx).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        (ctx.resources.displayMetrics.heightPixels * 0.36f).toInt()
-                    )
-                }
-                sumScroll.addView(TextView(ctx).apply {
-                    text = notes.summary
-                    setTextColor(theme.cText)
-                    textSize = 14f
-                    setLineSpacing(dp(ctx, 4).toFloat(), 1.12f)
-                })
-                bodyHolder.addView(sumScroll)
+                    if (notes.tags.isNotEmpty()) {
+                        val tagScroll = HorizontalScrollView(ctx).apply {
+                            isHorizontalScrollBarEnabled = false
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                bottomMargin = dp(ctx, 10)
+                            }
+                        }
+                        val tagRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                        for (t in notes.tags) {
+                            tagRow.addView(TextView(ctx).apply {
+                                text = "#$t"
+                                setTextColor(theme.cText)
+                                textSize = 11.5f
+                                typeface = Typeface.MONOSPACE
+                                background = MobileUiKit.pillDrawable(ctx, theme.cInset, theme.cBorder, 999)
+                                setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5))
+                                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                    marginEnd = dp(ctx, 6)
+                                }
+                            })
+                        }
+                        tagScroll.addView(tagRow)
+                        bodyHolder.addView(tagScroll)
+                    }
 
-                bodyHolder.addView(TextView(ctx).apply {
-                    text = "Source: ${notes.source}"
-                    setTextColor(theme.cSub)
-                    textSize = 11f
-                    typeface = Typeface.MONOSPACE
-                    setPadding(0, dp(ctx, 10), 0, dp(ctx, 4))
-                })
+                    val scopeHdr = when (notes.summaryScope) {
+                        "track" -> "ABOUT THIS TRACK"
+                        "artist" -> "ABOUT THE ARTIST"
+                        "album" -> "ABOUT THE ALBUM"
+                        else -> "BACKGROUND & NOTES"
+                    }
+                    bodyHolder.addView(sectionLabel(ctx, theme, scopeHdr, topDp = 4))
+
+                    val sumScroll = ScrollView(ctx).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            (ctx.resources.displayMetrics.heightPixels * 0.32f).toInt()
+                        )
+                    }
+                    sumScroll.addView(TextView(ctx).apply {
+                        text = notes.summary
+                        setTextColor(theme.cText)
+                        textSize = 14f
+                        setLineSpacing(dp(ctx, 4).toFloat(), 1.12f)
+                    })
+                    bodyHolder.addView(sumScroll)
+
+                    val footRow = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(ctx, 10), 0, dp(ctx, 4))
+                    }
+                    footRow.addView(TextView(ctx).apply {
+                        text = "Source: ${notes.source}"
+                        setTextColor(theme.cSub)
+                        textSize = 11f
+                        typeface = Typeface.MONOSPACE
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    footRow.addView(pillBtn(ctx, theme, "Refresh", false) { loadNotes(true) })
+                    bodyHolder.addView(footRow)
+                }
             }
+            col.addView(bodyHolder)
+            loadNotes(false)
         }
         expandDialog(dialog)
         dialog.show()
@@ -1292,7 +1524,7 @@ object StudioSheets {
         dialog.show()
     }
 
-    // ── 7. LYRIC CARD CREATOR SHEET ───────────────────────────────────────
+    // ── 7. STUDIO LYRIC CARD CREATOR SHEET ────────────────────────────────
     fun showLyricCardSheet(
         ctx: Context,
         scope: LifecycleCoroutineScope,
@@ -1304,17 +1536,15 @@ object StudioSheets {
         bpm: Int
     ) {
         val rawLines = lyrics?.lines?.map { it.text.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-        if (rawLines.isEmpty()) {
-            Toast.makeText(ctx, "Load lyrics first to create a Lyric Card", Toast.LENGTH_SHORT).show()
-            return
-        }
 
-        val selectedIndices = linkedSetOf(0)
+        val selectedIndices = linkedSetOf<Int>()
+        if (rawLines.isNotEmpty()) selectedIndices.add(0)
         if (rawLines.size > 1) selectedIndices.add(1)
-        var useRom = includeRomanization
+        var cardCfg = LyricCardConfig(includeRomanization = includeRomanization)
         var previewBmp: Bitmap? = null
         var previewImgRef: ImageView? = null
         var artBmp: Bitmap? = ImageLoader.getCachedBitmap(track.thumbnail)
+        val romMap = mutableMapOf<String, String>()
 
         val dialog = MobileUiKit.createStyledBottomSheet(ctx, theme.cPanel, MobileUiKit.withAlpha(theme.cText, 60)) { rootCol, dlg ->
             val hdr = LinearLayout(ctx).apply {
@@ -1323,7 +1553,7 @@ object StudioSheets {
                 setPadding(dp(ctx, 4), 0, dp(ctx, 4), dp(ctx, 8))
             }
             hdr.addView(TextView(ctx).apply {
-                text = "Share Lyric Card"
+                text = "Studio Lyric Card"
                 setTextColor(theme.cText)
                 textSize = 19f
                 setTypeface(null, Typeface.BOLD)
@@ -1333,14 +1563,19 @@ object StudioSheets {
             lateinit var countLabel: TextView
 
             fun rebuildPreview() {
-                val chosen = selectedIndices.sorted().mapNotNull { rawLines.getOrNull(it) }.take(4)
-                countLabel.text = "Selected ${chosen.size}/4 lines · Tap lines below"
+                val chosen = selectedIndices.sorted().mapNotNull { rawLines.getOrNull(it) }.take(6)
+                countLabel.text = if (rawLines.isNotEmpty()) {
+                    "Selected ${chosen.size}/6 lines · ${cardCfg.aspectRatio} · Tap to customize"
+                } else {
+                    "No lyrics loaded — type custom quote below (${cardCfg.aspectRatio})"
+                }
                 val bmp = LyricCardRenderer.renderCard(
                     track = track,
                     selectedLines = chosen,
                     palette = palette,
                     artBitmap = artBmp,
-                    includeRomanization = useRom,
+                    config = cardCfg,
+                    romanizedMap = romMap,
                     bpm = bpm
                 )
                 val old = previewBmp
@@ -1351,29 +1586,36 @@ object StudioSheets {
                 }
             }
 
-            lateinit var romBtn: TextView
-            romBtn = pillBtn(ctx, theme, "ROM", useRom) {
-                useRom = !useRom
-                romBtn.setTextColor(if (useRom) Color.WHITE else theme.cText)
-                romBtn.background = MobileUiKit.pillDrawable(
-                    ctx,
-                    if (useRom) theme.cAccent else theme.cInset,
-                    if (useRom) Color.TRANSPARENT else theme.cBorder,
-                    999
-                )
-                rebuildPreview()
+            fun ensureOnlineRom() {
+                if (!cardCfg.includeRomanization || rawLines.isEmpty()) return
+                val cacheKey = "${track.id}::${rawLines.size}"
+                val cached = Romanizer.getCachedOnline(cacheKey, rawLines.size)
+                if (cached != null) {
+                    for (i in rawLines.indices) if (cached[i].isNotBlank()) romMap[rawLines[i]] = cached[i]
+                    rebuildPreview()
+                    return
+                }
+                scope.launch {
+                    val fetched = Romanizer.romanizeLinesOnline(rawLines, cacheKey)
+                    if (!dlg.isShowing) return@launch
+                    for (i in rawLines.indices) {
+                        val r = fetched.getOrNull(i).orEmpty()
+                        if (r.isNotBlank()) romMap[rawLines[i]] = r
+                    }
+                    rebuildPreview()
+                }
             }
-            hdr.addView(romBtn)
+
             rootCol.addView(hdr)
 
-            // Preview Image (4:5 aspect ratio scaled nicely)
+            // Preview Image
             val prevWrap = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
             previewImg = ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(ctx, 180), dp(ctx, 225))
+                layoutParams = LinearLayout.LayoutParams(dp(ctx, 180), dp(ctx, 220))
                 MobileUiKit.applyRoundedOutline(this, 12)
             }
             previewImgRef = previewImg
@@ -1381,66 +1623,222 @@ object StudioSheets {
             rootCol.addView(prevWrap)
 
             countLabel = TextView(ctx).apply {
-                text = "Selected 2/4 lines · Tap lines below"
                 setTextColor(theme.cSub)
-                textSize = 11.5f
+                textSize = 11f
                 typeface = Typeface.MONOSPACE
                 gravity = Gravity.CENTER
-                setPadding(0, dp(ctx, 8), 0, dp(ctx, 8))
+                setPadding(0, dp(ctx, 6), 0, dp(ctx, 6))
             }
             rootCol.addView(countLabel)
 
-            // Line Picker Scroll
-            val lineScroll = ScrollView(ctx).apply {
+            // Scrollable Studio Customization Controls
+            val ctrlScroll = ScrollView(ctx).apply {
+                isVerticalScrollBarEnabled = false
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    (ctx.resources.displayMetrics.heightPixels * 0.28f).toInt()
+                    (ctx.resources.displayMetrics.heightPixels * 0.40f).toInt()
                 )
             }
-            val lineCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            val lineViews = mutableListOf<TextView>()
+            val ctrlCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-            fun syncLineStyles() {
-                lineViews.forEachIndexed { idx, tv ->
-                    val sel = selectedIndices.contains(idx)
-                    tv.setTextColor(if (sel) Color.WHITE else theme.cText)
-                    tv.background = MobileUiKit.cardDrawable(
-                        ctx,
-                        if (sel) theme.cAccent else theme.cInset,
-                        if (sel) Color.TRANSPARENT else theme.cBorder,
-                        10
-                    )
+            fun makeChipRow(items: List<Pair<String, String>>, current: () -> String, onPick: (String) -> Unit): View {
+                val hs = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
+                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                val btns = mutableListOf<Pair<String, TextView>>()
+                fun sync() {
+                    val cur = current()
+                    for ((k, tv) in btns) {
+                        val act = k == cur
+                        tv.setTextColor(if (act) Color.WHITE else theme.cText)
+                        tv.background = MobileUiKit.pillDrawable(ctx, if (act) theme.cAccent else theme.cInset, theme.cBorder, 999)
+                    }
                 }
+                for ((k, lbl) in items) {
+                    val tv = TextView(ctx).apply {
+                        text = lbl
+                        textSize = 11.5f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(ctx, 6)
+                        }
+                        setOnClickListener {
+                            onPick(k)
+                            sync()
+                            rebuildPreview()
+                        }
+                    }
+                    btns.add(k to tv)
+                    row.addView(tv)
+                }
+                sync()
+                hs.addView(row)
+                return hs
             }
 
-            rawLines.forEachIndexed { idx, line ->
-                val tv = TextView(ctx).apply {
-                    text = line
-                    textSize = 13.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(ctx, 12), dp(ctx, 9), dp(ctx, 12), dp(ctx, 9))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(ctx, 6)
-                    }
-                    setOnClickListener {
-                        if (selectedIndices.contains(idx)) {
-                            if (selectedIndices.size > 1) selectedIndices.remove(idx)
-                        } else {
-                            if (selectedIndices.size >= 4) {
-                                Toast.makeText(ctx, "Max 4 lines per card", Toast.LENGTH_SHORT).show()
-                                return@setOnClickListener
-                            }
-                            selectedIndices.add(idx)
-                        }
-                        syncLineStyles()
+            // Aspect Ratio
+            ctrlCol.addView(sectionLabel(ctx, theme, "ASPECT RATIO", topDp = 4))
+            ctrlCol.addView(makeChipRow(
+                listOf("4:5" to "4:5 Portrait", "1:1" to "1:1 Square", "9:16" to "9:16 Story"),
+                { cardCfg.aspectRatio }
+            ) { cardCfg = cardCfg.copy(aspectRatio = it) })
+
+            // 8 Themes
+            ctrlCol.addView(sectionLabel(ctx, theme, "THEME & BACKGROUND"))
+            ctrlCol.addView(makeChipRow(
+                listOf(
+                    "obsidian" to "Obsidian", "signal" to "Signal", "archival" to "Archival",
+                    "midnight" to "Midnight", "emerald" to "Emerald", "rose" to "Rose Noir",
+                    "artblur" to "Art Blur", "palette" to "Album Grad"
+                ),
+                { cardCfg.themeId }
+            ) { cardCfg = cardCfg.copy(themeId = it) })
+
+            // Accent Color
+            ctrlCol.addView(sectionLabel(ctx, theme, "ACCENT COLOR"))
+            ctrlCol.addView(makeChipRow(
+                listOf(
+                    "" to "Auto", "#FF4F17" to "Orange", "#06B6D4" to "Cyan",
+                    "#10B981" to "Emerald", "#A855F7" to "Violet", "#F43F5E" to "Rose"
+                ),
+                { cardCfg.accentHex }
+            ) { cardCfg = cardCfg.copy(accentHex = it) })
+
+            // Typography & Align
+            ctrlCol.addView(sectionLabel(ctx, theme, "FONT & ALIGNMENT"))
+            ctrlCol.addView(makeChipRow(
+                listOf("display" to "Display", "serif" to "Serif", "mono" to "Mono", "sans" to "Clean"),
+                { cardCfg.fontStyle }
+            ) { cardCfg = cardCfg.copy(fontStyle = it) })
+            ctrlCol.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(ctx, 6)) })
+            ctrlCol.addView(makeChipRow(
+                listOf("left" to "Align Left", "center" to "Center", "right" to "Align Right"),
+                { cardCfg.align }
+            ) { cardCfg = cardCfg.copy(align = it) })
+
+            // Font Size slider
+            val fsLbl = TextView(ctx).apply {
+                text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
+                setTextColor(theme.cAccent); textSize = 11f; typeface = Typeface.MONOSPACE
+                setPadding(dp(ctx, 4), dp(ctx, 8), 0, dp(ctx, 2))
+            }
+            val fsBar = SeekBar(ctx).apply {
+                max = 32
+                progress = (cardCfg.fontSizeSp - 34).coerceIn(0, 32)
+                MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder)
+                setOnSeekBarChangeListener(simpleSeek { p ->
+                    cardCfg = cardCfg.copy(fontSizeSp = p + 34)
+                    fsLbl.text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
+                    rebuildPreview()
+                })
+            }
+            ctrlCol.addView(fsLbl); ctrlCol.addView(fsBar)
+
+            // Element Toggles
+            ctrlCol.addView(sectionLabel(ctx, theme, "CARD ELEMENTS"))
+            val (romRow, _) = toggleRow(ctx, theme, "Romanization", "Include phonetic romanized sub-lines", cardCfg.includeRomanization) {
+                cardCfg = cardCfg.copy(includeRomanization = it); ensureOnlineRom(); rebuildPreview()
+            }
+            val (artRow, _) = toggleRow(ctx, theme, "Album Artwork", "Show track cover thumbnail in header", cardCfg.showArtwork) {
+                cardCfg = cardCfg.copy(showArtwork = it); rebuildPreview()
+            }
+            val (bpmRow, _) = toggleRow(ctx, theme, "BPM / Studio Badge", "Show live BPM header badge", cardCfg.showBpmBadge) {
+                cardCfg = cardCfg.copy(showBpmBadge = it); rebuildPreview()
+            }
+            val (brandRow, _) = toggleRow(ctx, theme, "Studio Footer", "Show Resonance watermark footer", cardCfg.showBrandFooter) {
+                cardCfg = cardCfg.copy(showBrandFooter = it); rebuildPreview()
+            }
+            val (frameRow, _) = toggleRow(ctx, theme, "Chassis Frame", "Show hardware border & top accent bar", cardCfg.showFrame) {
+                cardCfg = cardCfg.copy(showFrame = it); rebuildPreview()
+            }
+            val (quoteRow, _) = toggleRow(ctx, theme, "Quote Accent", "Show vertical accent bar / quote mark", cardCfg.showQuoteAccent) {
+                cardCfg = cardCfg.copy(showQuoteAccent = it); rebuildPreview()
+            }
+            ctrlCol.addView(romRow); ctrlCol.addView(artRow); ctrlCol.addView(bpmRow)
+            ctrlCol.addView(brandRow); ctrlCol.addView(frameRow); ctrlCol.addView(quoteRow)
+
+            // Custom Quote Override & Custom Note
+            ctrlCol.addView(sectionLabel(ctx, theme, "CUSTOM QUOTE & SIGNATURE NOTE"))
+            val customQuoteEdit = EditText(ctx).apply {
+                hint = "Optional custom quote (overrides selected lines)..."
+                setHintTextColor(theme.cSub); setTextColor(theme.cText); textSize = 12.5f
+                minLines = 2
+                background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
+                setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8))
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                    override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        cardCfg = cardCfg.copy(customQuoteText = s?.toString().orEmpty())
                         rebuildPreview()
                     }
-                }
-                lineViews.add(tv)
-                lineCol.addView(tv)
+                })
             }
-            lineScroll.addView(lineCol)
-            rootCol.addView(lineScroll)
+            val customNoteEdit = EditText(ctx).apply {
+                hint = "Optional footer note (e.g. @handle)..."
+                setHintTextColor(theme.cSub); setTextColor(theme.cText); textSize = 12.5f
+                background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
+                setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(ctx, 6) }
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                    override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        cardCfg = cardCfg.copy(customNote = s?.toString().orEmpty().take(44))
+                        rebuildPreview()
+                    }
+                })
+            }
+            ctrlCol.addView(customQuoteEdit)
+            ctrlCol.addView(customNoteEdit)
+
+            // Line Picker (up to 6 lines)
+            if (rawLines.isNotEmpty()) {
+                ctrlCol.addView(sectionLabel(ctx, theme, "SELECT UP TO 6 LYRIC LINES"))
+                val lineViews = mutableListOf<TextView>()
+                fun syncLineStyles() {
+                    lineViews.forEachIndexed { idx, tv ->
+                        val sel = selectedIndices.contains(idx)
+                        tv.setTextColor(if (sel) Color.WHITE else theme.cText)
+                        tv.background = MobileUiKit.cardDrawable(
+                            ctx,
+                            if (sel) theme.cAccent else theme.cInset,
+                            if (sel) Color.TRANSPARENT else theme.cBorder,
+                            10
+                        )
+                    }
+                }
+                rawLines.forEachIndexed { idx, line ->
+                    val tv = TextView(ctx).apply {
+                        text = line
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(ctx, 5)
+                        }
+                        setOnClickListener {
+                            if (selectedIndices.contains(idx)) {
+                                if (selectedIndices.size > 1) selectedIndices.remove(idx)
+                            } else {
+                                if (selectedIndices.size >= 6) {
+                                    Toast.makeText(ctx, "Max 6 lines per card", Toast.LENGTH_SHORT).show()
+                                    return@setOnClickListener
+                                }
+                                selectedIndices.add(idx)
+                            }
+                            syncLineStyles()
+                            rebuildPreview()
+                        }
+                    }
+                    lineViews.add(tv)
+                    ctrlCol.addView(tv)
+                }
+                syncLineStyles()
+            }
+
+            ctrlScroll.addView(ctrlCol)
+            rootCol.addView(ctrlScroll)
 
             val shareBtn = TextView(ctx).apply {
                 text = "Share Lyric Card PNG"
@@ -1466,8 +1864,8 @@ object StudioSheets {
             }
             rootCol.addView(shareBtn)
 
-            syncLineStyles()
             rebuildPreview()
+            ensureOnlineRom()
 
             if (artBmp == null && track.thumbnail.isNotBlank()) {
                 scope.launch {
