@@ -201,6 +201,9 @@ class NowPlayingController(
     private var lyricOffsetMs = 0L
     private var lastManualLyricsScrollAt = 0L
     private var lastRenderedLyricsKey: String? = null
+    private var romanizeInFlightKey: String? = null
+    private var romanizeFallbackKey: String? = null
+    private var romanizeFallbackLines: List<String>? = null
     private var lastKnownPosMs = 0L
     private var lastKnownTrackMatches = false
 
@@ -2379,13 +2382,28 @@ class NowPlayingController(
         updateOffsetPillText()
 
         val romCacheKey = "$trId::${res.lines.size}"
-        val onlineRomList = if (romOn) Romanizer.getCachedOnline(romCacheKey, res.lines.size) else null
-        if (romOn && onlineRomList == null && res.lines.any { Romanizer.hasNonLatinScript(it.text) }) {
+        if (!romOn || romanizeFallbackKey != romCacheKey) {
+            romanizeFallbackKey = null
+            romanizeFallbackLines = null
+        }
+        val cachedRomList = if (romOn) Romanizer.getCachedOnline(romCacheKey, res.lines.size) else null
+        val onlineRomList = cachedRomList
+            ?: if (romOn && romanizeFallbackKey == romCacheKey && romanizeFallbackLines?.size == res.lines.size) {
+                romanizeFallbackLines
+            } else null
+        if (romOn && onlineRomList == null && romanizeInFlightKey != romCacheKey && res.lines.any { Romanizer.hasNonLatinScript(it.text) }) {
+            romanizeInFlightKey = romCacheKey
             scope.launch {
-                val fetched = Romanizer.romanizeLinesOnline(res.lines.map { it.text }, romCacheKey)
-                if (fetched.size == res.lines.size && callbacks.getCurrentTrack()?.id.orEmpty() == trId && callbacks.isRomanizationEnabled()) {
-                    lastRenderedLyricsKey = ""
-                    refreshLyricsView(force = true)
+                try {
+                    val fetched = Romanizer.romanizeLinesOnline(res.lines.map { it.text }, romCacheKey)
+                    if (fetched.size == res.lines.size && callbacks.getCurrentTrack()?.id.orEmpty() == trId && callbacks.isRomanizationEnabled()) {
+                        romanizeFallbackKey = romCacheKey
+                        romanizeFallbackLines = fetched
+                        lastRenderedLyricsKey = ""
+                        refreshLyricsView(force = true)
+                    }
+                } finally {
+                    if (romanizeInFlightKey == romCacheKey) romanizeInFlightKey = null
                 }
             }
         }

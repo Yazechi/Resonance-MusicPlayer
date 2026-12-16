@@ -32,7 +32,7 @@ object SponsorBlockClient {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "Resonance-Android/1.1.0")
+                setRequestProperty("User-Agent", "Resonance-Android/1.1.1")
             }
             val code = conn.responseCode
             if (code == 404) {

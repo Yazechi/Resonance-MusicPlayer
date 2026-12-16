@@ -119,8 +119,22 @@ object ResonanceLinkClient {
 
     suspend fun skipOnPc(host: String, delta: Int): Boolean = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(host)
-        if (base.isEmpty()) return@withContext false
+        if (base.isEmpty() || delta == 0) return@withContext false
         try {
+            val action = if (delta > 0) "next" else "prev"
+            val cmdBody = JSONObject().apply { put("action", action) }.toString()
+            val (cmdCode, cmdResp) = httpRequest("POST", "$base/api/link/command", cmdBody, timeoutMs = 8000)
+            if (cmdCode in 200..299) {
+                val ok = try {
+                    if (cmdResp.isBlank()) true else JSONObject(cmdResp).optBoolean("ok", true)
+                } catch (_: Exception) {
+                    true
+                }
+                return@withContext ok
+            }
+            if (cmdCode != 404) return@withContext false
+
+            // Legacy PC server fallback (no /api/link/command endpoint)
             val (qCode, qBody) = httpRequest("GET", "$base/api/queue", null, timeoutMs = 4000)
             if (qCode !in 200..299) return@withContext false
             val qRoot = JSONObject(qBody)
@@ -134,6 +148,7 @@ object ResonanceLinkClient {
 
             val syncBody = JSONObject().apply {
                 put("queue", qArr)
+                put("queueIndex", nextIdx)
                 put("currentIndex", nextIdx)
             }
             httpRequest("POST", "$base/api/queue/sync", syncBody.toString(), timeoutMs = 4000)
@@ -534,7 +549,7 @@ object ResonanceLinkClient {
                 requestMethod = method
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
-                setRequestProperty("User-Agent", "Resonance-Android/1.1.0")
+                setRequestProperty("User-Agent", "Resonance-Android/1.1.1")
                 setRequestProperty("Accept", "application/json")
                 if (body != null && method != "GET") {
                     doOutput = true

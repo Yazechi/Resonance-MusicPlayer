@@ -2945,7 +2945,7 @@ class MainActivity : AppCompatActivity() {
                     track.source == "local" && track.localUri.isNotBlank() -> {
                         ResolvedStream(
                             url = track.localUri,
-                            userAgent = "Resonance-Android/1.1.0",
+                            userAgent = "Resonance-Android/1.1.1",
                             durationSeconds = track.durationSeconds,
                             bitrateKbps = 0,
                             codec = "LOCAL",
@@ -2955,7 +2955,7 @@ class MainActivity : AppCompatActivity() {
                     offlineFile != null -> {
                         ResolvedStream(
                             url = Uri.fromFile(offlineFile).toString(),
-                            userAgent = "Resonance-Android/1.1.0",
+                            userAgent = "Resonance-Android/1.1.1",
                             durationSeconds = track.durationSeconds,
                             bitrateKbps = 0,
                             codec = "OFFLINE",

@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 object LyricsRepository {
-    private const val UA = "Resonance-Android/1.0.0 (https://github.com/Yazechi/Resonance-MusicPlayer)"
+    private const val UA = "Resonance-Android/1.1.1 (https://github.com/Yazechi/Resonance-MusicPlayer)"
     private val cache = ConcurrentHashMap<String, LyricsResult>()
 
     suspend fun fetchLyrics(

@@ -16,7 +16,7 @@ import java.text.Normalizer
  * and resolves English artist aliases (e.g. "ヨルシカ" -> "Yorushika") so international tracks match accurately.
  */
 object LinerNotesClient {
-    private const val USER_AGENT = "Resonance-Android/1.1.0 (https://github.com/Yazechi/Resonance-MusicPlayer)"
+    private const val USER_AGENT = "Resonance-Android/1.1.1 (https://github.com/Yazechi/Resonance-MusicPlayer)"
 
     private val MUSIC_WIKI_RE = Regex(
         "\\b(song|single|album|ep|band|musician|singer|songwriter|vocalist|rapper|composer|producer|dj|duo|trio|group|record|music|musical|rock|pop|hip[- ]hop|jazz|electronic|anime|soundtrack|discography|label|released|debut|studio|track|vocaloid)\\b",

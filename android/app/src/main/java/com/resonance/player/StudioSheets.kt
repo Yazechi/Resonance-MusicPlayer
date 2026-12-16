@@ -21,6 +21,7 @@ import android.widget.Toast
 import androidx.lifecycle.LifecycleCoroutineScope
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -1060,12 +1061,20 @@ object StudioSheets {
                     refreshPc()
                 }
             }
+            var skipping = false
             fun remoteSkip(delta: Int) {
+                if (skipping) return
                 val host = hostInput.text.toString().trim()
                 if (host.isBlank()) return
+                skipping = true
                 scope.launch {
-                    ResonanceLinkClient.skipOnPc(host, delta)
-                    refreshPc()
+                    try {
+                        ResonanceLinkClient.skipOnPc(host, delta)
+                        delay(180)
+                        refreshPc()
+                    } finally {
+                        skipping = false
+                    }
                 }
             }
             val remoteButtons = listOf(
@@ -1564,10 +1573,13 @@ object StudioSheets {
 
             fun rebuildPreview() {
                 val chosen = selectedIndices.sorted().mapNotNull { rawLines.getOrNull(it) }.take(6)
-                countLabel.text = if (rawLines.isNotEmpty()) {
-                    "Selected ${chosen.size}/6 lines · ${cardCfg.aspectRatio} · Tap to customize"
-                } else {
-                    "No lyrics loaded — type custom quote below (${cardCfg.aspectRatio})"
+                countLabel.text = when {
+                    cardCfg.customQuoteText.isNotBlank() ->
+                        "Custom quote · ${cardCfg.aspectRatio} · ${cardCfg.themeId.uppercase()}"
+                    rawLines.isNotEmpty() ->
+                        "Selected ${chosen.size}/6 lines · ${cardCfg.aspectRatio} · ${cardCfg.themeId.uppercase()}"
+                    else ->
+                        "No lyrics loaded — enter a custom quote below (${cardCfg.aspectRatio})"
                 }
                 val bmp = LyricCardRenderer.renderCard(
                     track = track,
@@ -1608,14 +1620,17 @@ object StudioSheets {
 
             rootCol.addView(hdr)
 
-            // Preview Image
+            // Responsive Preview Image (prevents clipping on compact screens)
+            val screenH = ctx.resources.displayMetrics.heightPixels
+            val prevH = (screenH * 0.24f).toInt().coerceIn(dp(ctx, 152), dp(ctx, 212))
+            val prevW = (prevH * 0.82f).toInt()
             val prevWrap = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
             previewImg = ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(ctx, 180), dp(ctx, 220))
+                layoutParams = LinearLayout.LayoutParams(prevW, prevH)
                 MobileUiKit.applyRoundedOutline(this, 12)
             }
             previewImgRef = previewImg
@@ -1627,19 +1642,75 @@ object StudioSheets {
                 textSize = 11f
                 typeface = Typeface.MONOSPACE
                 gravity = Gravity.CENTER
-                setPadding(0, dp(ctx, 6), 0, dp(ctx, 6))
+                setPadding(0, dp(ctx, 6), 0, dp(ctx, 8))
             }
             rootCol.addView(countLabel)
 
-            // Scrollable Studio Customization Controls
+            // Clean Desktop-Parity Segmented Tabs: Content | Style | Elements
+            var activeTab = 0 // 0 = Content, 1 = Style, 2 = Elements
+            val tabBar = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = MobileUiKit.pillDrawable(ctx, theme.cInset, theme.cBorder, 12)
+                setPadding(dp(ctx, 3), dp(ctx, 3), dp(ctx, 3), dp(ctx, 3))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(ctx, 8)
+                }
+            }
+
             val ctrlScroll = ScrollView(ctx).apply {
                 isVerticalScrollBarEnabled = false
+                isNestedScrollingEnabled = true
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    (ctx.resources.displayMetrics.heightPixels * 0.40f).toInt()
+                    (screenH * 0.39f).toInt().coerceIn(dp(ctx, 215), dp(ctx, 370))
                 )
             }
-            val ctrlCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            val ctrlCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(ctx, 10))
+            }
+
+            val contentPanel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            val stylePanel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+            val elementsPanel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+            val tabPanels = listOf(contentPanel, stylePanel, elementsPanel)
+            val tabLabels = listOf("Content", "Style", "Elements")
+            val tabButtons = mutableListOf<TextView>()
+
+            fun syncTabs() {
+                tabButtons.forEachIndexed { idx, tv ->
+                    val act = idx == activeTab
+                    tv.setTextColor(if (act) Color.WHITE else theme.cSub)
+                    tv.background = if (act) {
+                        MobileUiKit.pillDrawable(ctx, theme.cAccent, Color.TRANSPARENT, 9)
+                    } else null
+                }
+                tabPanels.forEachIndexed { idx, panel ->
+                    panel.visibility = if (idx == activeTab) View.VISIBLE else View.GONE
+                }
+                ctrlScroll.scrollTo(0, 0)
+            }
+
+            tabLabels.forEachIndexed { idx, lbl ->
+                val btn = TextView(ctx).apply {
+                    text = lbl
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    MobileUiKit.attachSpringPress(this, 0.96f)
+                    setOnClickListener {
+                        if (activeTab != idx) {
+                            activeTab = idx
+                            syncTabs()
+                        }
+                    }
+                }
+                tabButtons.add(btn)
+                tabBar.addView(btn)
+            }
+            rootCol.addView(tabBar)
 
             fun makeChipRow(items: List<Pair<String, String>>, current: () -> String, onPick: (String) -> Unit): View {
                 val hs = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
@@ -1676,89 +1747,91 @@ object StudioSheets {
                 return hs
             }
 
-            // Aspect Ratio
-            ctrlCol.addView(sectionLabel(ctx, theme, "ASPECT RATIO", topDp = 4))
-            ctrlCol.addView(makeChipRow(
-                listOf("4:5" to "4:5 Portrait", "1:1" to "1:1 Square", "9:16" to "9:16 Story"),
-                { cardCfg.aspectRatio }
-            ) { cardCfg = cardCfg.copy(aspectRatio = it) })
+            // ── TAB 1: CONTENT (Lyric Line Picker immediately accessible right under preview!) ──
+            if (rawLines.isNotEmpty()) {
+                val pickerHdr = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(ctx, 4), dp(ctx, 2), dp(ctx, 4), dp(ctx, 6))
+                }
+                pickerHdr.addView(TextView(ctx).apply {
+                    text = "SELECT UP TO 6 LYRIC LINES"
+                    setTextColor(theme.cSub)
+                    textSize = 10.5f
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                    letterSpacing = 0.08f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                val pickerCountBadge = TextView(ctx).apply {
+                    text = "${selectedIndices.size}/6"
+                    setTextColor(theme.cAccent)
+                    textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                }
+                pickerHdr.addView(pickerCountBadge)
+                contentPanel.addView(pickerHdr)
 
-            // 8 Themes
-            ctrlCol.addView(sectionLabel(ctx, theme, "THEME & BACKGROUND"))
-            ctrlCol.addView(makeChipRow(
-                listOf(
-                    "obsidian" to "Obsidian", "signal" to "Signal", "archival" to "Archival",
-                    "midnight" to "Midnight", "emerald" to "Emerald", "rose" to "Rose Noir",
-                    "artblur" to "Art Blur", "palette" to "Album Grad"
-                ),
-                { cardCfg.themeId }
-            ) { cardCfg = cardCfg.copy(themeId = it) })
-
-            // Accent Color
-            ctrlCol.addView(sectionLabel(ctx, theme, "ACCENT COLOR"))
-            ctrlCol.addView(makeChipRow(
-                listOf(
-                    "" to "Auto", "#FF4F17" to "Orange", "#06B6D4" to "Cyan",
-                    "#10B981" to "Emerald", "#A855F7" to "Violet", "#F43F5E" to "Rose"
-                ),
-                { cardCfg.accentHex }
-            ) { cardCfg = cardCfg.copy(accentHex = it) })
-
-            // Typography & Align
-            ctrlCol.addView(sectionLabel(ctx, theme, "FONT & ALIGNMENT"))
-            ctrlCol.addView(makeChipRow(
-                listOf("display" to "Display", "serif" to "Serif", "mono" to "Mono", "sans" to "Clean"),
-                { cardCfg.fontStyle }
-            ) { cardCfg = cardCfg.copy(fontStyle = it) })
-            ctrlCol.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(ctx, 6)) })
-            ctrlCol.addView(makeChipRow(
-                listOf("left" to "Align Left", "center" to "Center", "right" to "Align Right"),
-                { cardCfg.align }
-            ) { cardCfg = cardCfg.copy(align = it) })
-
-            // Font Size slider
-            val fsLbl = TextView(ctx).apply {
-                text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
-                setTextColor(theme.cAccent); textSize = 11f; typeface = Typeface.MONOSPACE
-                setPadding(dp(ctx, 4), dp(ctx, 8), 0, dp(ctx, 2))
-            }
-            val fsBar = SeekBar(ctx).apply {
-                max = 32
-                progress = (cardCfg.fontSizeSp - 34).coerceIn(0, 32)
-                MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder)
-                setOnSeekBarChangeListener(simpleSeek { p ->
-                    cardCfg = cardCfg.copy(fontSizeSp = p + 34)
-                    fsLbl.text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
-                    rebuildPreview()
+                val lineViews = mutableListOf<TextView>()
+                fun syncLineStyles() {
+                    val ordered = selectedIndices.sorted()
+                    pickerCountBadge.text = "${selectedIndices.size}/6"
+                    lineViews.forEachIndexed { idx, tv ->
+                        val selPos = ordered.indexOf(idx)
+                        val sel = selPos >= 0
+                        tv.text = if (sel) "${selPos + 1}.  ${rawLines[idx]}" else rawLines[idx]
+                        tv.setTextColor(if (sel) Color.WHITE else theme.cText)
+                        tv.background = MobileUiKit.cardDrawable(
+                            ctx,
+                            if (sel) theme.cAccent else theme.cInset,
+                            if (sel) Color.TRANSPARENT else theme.cBorder,
+                            10
+                        )
+                    }
+                }
+                rawLines.forEachIndexed { idx, line ->
+                    val tv = TextView(ctx).apply {
+                        text = line
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding(dp(ctx, 12), dp(ctx, 9), dp(ctx, 12), dp(ctx, 9))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(ctx, 6)
+                        }
+                        setOnClickListener {
+                            if (selectedIndices.contains(idx)) {
+                                if (selectedIndices.size > 1) selectedIndices.remove(idx)
+                            } else {
+                                if (selectedIndices.size >= 6) {
+                                    Toast.makeText(ctx, "Max 6 lines per card", Toast.LENGTH_SHORT).show()
+                                    return@setOnClickListener
+                                }
+                                selectedIndices.add(idx)
+                            }
+                            syncLineStyles()
+                            rebuildPreview()
+                        }
+                    }
+                    lineViews.add(tv)
+                    contentPanel.addView(tv)
+                }
+                syncLineStyles()
+            } else {
+                contentPanel.addView(TextView(ctx).apply {
+                    text = "No lyrics loaded for this track yet — type a custom quote below."
+                    setTextColor(theme.cSub)
+                    textSize = 12.5f
+                    background = MobileUiKit.cardDrawable(ctx, theme.cInset, theme.cBorder, 10)
+                    setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(ctx, 4)
+                    }
                 })
             }
-            ctrlCol.addView(fsLbl); ctrlCol.addView(fsBar)
 
-            // Element Toggles
-            ctrlCol.addView(sectionLabel(ctx, theme, "CARD ELEMENTS"))
-            val (romRow, _) = toggleRow(ctx, theme, "Romanization", "Include phonetic romanized sub-lines", cardCfg.includeRomanization) {
-                cardCfg = cardCfg.copy(includeRomanization = it); ensureOnlineRom(); rebuildPreview()
-            }
-            val (artRow, _) = toggleRow(ctx, theme, "Album Artwork", "Show track cover thumbnail in header", cardCfg.showArtwork) {
-                cardCfg = cardCfg.copy(showArtwork = it); rebuildPreview()
-            }
-            val (bpmRow, _) = toggleRow(ctx, theme, "BPM / Studio Badge", "Show live BPM header badge", cardCfg.showBpmBadge) {
-                cardCfg = cardCfg.copy(showBpmBadge = it); rebuildPreview()
-            }
-            val (brandRow, _) = toggleRow(ctx, theme, "Studio Footer", "Show Resonance watermark footer", cardCfg.showBrandFooter) {
-                cardCfg = cardCfg.copy(showBrandFooter = it); rebuildPreview()
-            }
-            val (frameRow, _) = toggleRow(ctx, theme, "Chassis Frame", "Show hardware border & top accent bar", cardCfg.showFrame) {
-                cardCfg = cardCfg.copy(showFrame = it); rebuildPreview()
-            }
-            val (quoteRow, _) = toggleRow(ctx, theme, "Quote Accent", "Show vertical accent bar / quote mark", cardCfg.showQuoteAccent) {
-                cardCfg = cardCfg.copy(showQuoteAccent = it); rebuildPreview()
-            }
-            ctrlCol.addView(romRow); ctrlCol.addView(artRow); ctrlCol.addView(bpmRow)
-            ctrlCol.addView(brandRow); ctrlCol.addView(frameRow); ctrlCol.addView(quoteRow)
-
-            // Custom Quote Override & Custom Note
-            ctrlCol.addView(sectionLabel(ctx, theme, "CUSTOM QUOTE & SIGNATURE NOTE"))
+            // Custom Quote Override & Signature Note
+            contentPanel.addView(sectionLabel(ctx, theme, "CUSTOM QUOTE & SIGNATURE NOTE", topDp = 10))
             val customQuoteEdit = EditText(ctx).apply {
                 hint = "Optional custom quote (overrides selected lines)..."
                 setHintTextColor(theme.cSub); setTextColor(theme.cText); textSize = 12.5f
@@ -1789,53 +1862,90 @@ object StudioSheets {
                     }
                 })
             }
-            ctrlCol.addView(customQuoteEdit)
-            ctrlCol.addView(customNoteEdit)
+            contentPanel.addView(customQuoteEdit)
+            contentPanel.addView(customNoteEdit)
 
-            // Line Picker (up to 6 lines)
-            if (rawLines.isNotEmpty()) {
-                ctrlCol.addView(sectionLabel(ctx, theme, "SELECT UP TO 6 LYRIC LINES"))
-                val lineViews = mutableListOf<TextView>()
-                fun syncLineStyles() {
-                    lineViews.forEachIndexed { idx, tv ->
-                        val sel = selectedIndices.contains(idx)
-                        tv.setTextColor(if (sel) Color.WHITE else theme.cText)
-                        tv.background = MobileUiKit.cardDrawable(
-                            ctx,
-                            if (sel) theme.cAccent else theme.cInset,
-                            if (sel) Color.TRANSPARENT else theme.cBorder,
-                            10
-                        )
-                    }
-                }
-                rawLines.forEachIndexed { idx, line ->
-                    val tv = TextView(ctx).apply {
-                        text = line
-                        textSize = 13f
-                        setTypeface(null, Typeface.BOLD)
-                        setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            bottomMargin = dp(ctx, 5)
-                        }
-                        setOnClickListener {
-                            if (selectedIndices.contains(idx)) {
-                                if (selectedIndices.size > 1) selectedIndices.remove(idx)
-                            } else {
-                                if (selectedIndices.size >= 6) {
-                                    Toast.makeText(ctx, "Max 6 lines per card", Toast.LENGTH_SHORT).show()
-                                    return@setOnClickListener
-                                }
-                                selectedIndices.add(idx)
-                            }
-                            syncLineStyles()
-                            rebuildPreview()
-                        }
-                    }
-                    lineViews.add(tv)
-                    ctrlCol.addView(tv)
-                }
-                syncLineStyles()
+            // ── TAB 2: STYLE (Aspect Ratio, 8 Themes, Accent Color, Font/Align, Font Size) ──
+            stylePanel.addView(sectionLabel(ctx, theme, "ASPECT RATIO", topDp = 2))
+            stylePanel.addView(makeChipRow(
+                listOf("4:5" to "4:5 Portrait", "1:1" to "1:1 Square", "9:16" to "9:16 Story"),
+                { cardCfg.aspectRatio }
+            ) { cardCfg = cardCfg.copy(aspectRatio = it) })
+
+            stylePanel.addView(sectionLabel(ctx, theme, "THEME & BACKGROUND", topDp = 12))
+            stylePanel.addView(makeChipRow(
+                listOf(
+                    "obsidian" to "Obsidian", "signal" to "Signal", "archival" to "Archival",
+                    "midnight" to "Midnight", "emerald" to "Emerald", "rose" to "Rose Noir",
+                    "artblur" to "Art Blur", "palette" to "Album Grad"
+                ),
+                { cardCfg.themeId }
+            ) { cardCfg = cardCfg.copy(themeId = it) })
+
+            stylePanel.addView(sectionLabel(ctx, theme, "ACCENT COLOR", topDp = 12))
+            stylePanel.addView(makeChipRow(
+                listOf(
+                    "" to "Auto", "#FF4F17" to "Orange", "#06B6D4" to "Cyan",
+                    "#10B981" to "Emerald", "#A855F7" to "Violet", "#F43F5E" to "Rose"
+                ),
+                { cardCfg.accentHex }
+            ) { cardCfg = cardCfg.copy(accentHex = it) })
+
+            stylePanel.addView(sectionLabel(ctx, theme, "FONT & ALIGNMENT", topDp = 12))
+            stylePanel.addView(makeChipRow(
+                listOf("display" to "Display", "serif" to "Serif", "mono" to "Mono", "sans" to "Clean"),
+                { cardCfg.fontStyle }
+            ) { cardCfg = cardCfg.copy(fontStyle = it) })
+            stylePanel.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(ctx, 6)) })
+            stylePanel.addView(makeChipRow(
+                listOf("left" to "Align Left", "center" to "Center", "right" to "Align Right"),
+                { cardCfg.align }
+            ) { cardCfg = cardCfg.copy(align = it) })
+
+            val fsLbl = TextView(ctx).apply {
+                text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
+                setTextColor(theme.cAccent); textSize = 11f; typeface = Typeface.MONOSPACE
+                setPadding(dp(ctx, 4), dp(ctx, 10), 0, dp(ctx, 2))
             }
+            val fsBar = SeekBar(ctx).apply {
+                max = 32
+                progress = (cardCfg.fontSizeSp - 34).coerceIn(0, 32)
+                MobileUiKit.styleSeekBar(this, theme.cAccent, theme.cBorder)
+                setOnSeekBarChangeListener(simpleSeek { p ->
+                    cardCfg = cardCfg.copy(fontSizeSp = p + 34)
+                    fsLbl.text = "FONT SIZE · ${cardCfg.fontSizeSp}px"
+                    rebuildPreview()
+                })
+            }
+            stylePanel.addView(fsLbl); stylePanel.addView(fsBar)
+
+            // ── TAB 3: ELEMENTS (All 6 Studio Card Element Toggles) ──
+            elementsPanel.addView(sectionLabel(ctx, theme, "CARD ELEMENTS", topDp = 2))
+            val (romRow, _) = toggleRow(ctx, theme, "Romanization", "Include phonetic romanized sub-lines", cardCfg.includeRomanization) {
+                cardCfg = cardCfg.copy(includeRomanization = it); ensureOnlineRom(); rebuildPreview()
+            }
+            val (artRow, _) = toggleRow(ctx, theme, "Album Artwork", "Show track cover thumbnail in header", cardCfg.showArtwork) {
+                cardCfg = cardCfg.copy(showArtwork = it); rebuildPreview()
+            }
+            val (bpmRow, _) = toggleRow(ctx, theme, "BPM / Studio Badge", "Show live BPM header badge", cardCfg.showBpmBadge) {
+                cardCfg = cardCfg.copy(showBpmBadge = it); rebuildPreview()
+            }
+            val (brandRow, _) = toggleRow(ctx, theme, "Studio Footer", "Show Resonance watermark footer", cardCfg.showBrandFooter) {
+                cardCfg = cardCfg.copy(showBrandFooter = it); rebuildPreview()
+            }
+            val (frameRow, _) = toggleRow(ctx, theme, "Chassis Frame", "Show hardware border & top accent bar", cardCfg.showFrame) {
+                cardCfg = cardCfg.copy(showFrame = it); rebuildPreview()
+            }
+            val (quoteRow, _) = toggleRow(ctx, theme, "Quote Accent", "Show vertical accent bar / quote mark", cardCfg.showQuoteAccent) {
+                cardCfg = cardCfg.copy(showQuoteAccent = it); rebuildPreview()
+            }
+            elementsPanel.addView(romRow); elementsPanel.addView(artRow); elementsPanel.addView(bpmRow)
+            elementsPanel.addView(brandRow); elementsPanel.addView(frameRow); elementsPanel.addView(quoteRow)
+
+            ctrlCol.addView(contentPanel)
+            ctrlCol.addView(stylePanel)
+            ctrlCol.addView(elementsPanel)
+            syncTabs()
 
             ctrlScroll.addView(ctrlCol)
             rootCol.addView(ctrlScroll)

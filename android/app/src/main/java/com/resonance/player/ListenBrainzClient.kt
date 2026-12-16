@@ -30,7 +30,7 @@ object ListenBrainzClient {
                 connectTimeout = 6000
                 readTimeout = 6000
                 setRequestProperty("Authorization", "Token $t")
-                setRequestProperty("User-Agent", "Resonance-Android/1.1.0")
+                setRequestProperty("User-Agent", "Resonance-Android/1.1.1")
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -77,7 +77,7 @@ object ListenBrainzClient {
                 put("additional_info", JSONObject().apply {
                     put("media_player", "Resonance Android")
                     put("submission_client", "Resonance-Android")
-                    put("submission_client_version", "1.1.0")
+                    put("submission_client_version", "1.1.1")
                     if (track.durationSeconds > 0) put("duration_ms", track.durationSeconds * 1000L)
                     if (track.source == "youtube" && track.id.length == 11) {
                         put("origin_url", "https://www.youtube.com/watch?v=${track.id}")
@@ -100,7 +100,7 @@ object ListenBrainzClient {
                 readTimeout = 6000
                 setRequestProperty("Authorization", "Token $t")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "Resonance-Android/1.1.0")
+                setRequestProperty("User-Agent", "Resonance-Android/1.1.1")
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
             conn.responseCode in 200..299

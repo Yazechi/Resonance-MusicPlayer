@@ -1,8 +1,12 @@
 package com.resonance.player
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -12,11 +16,16 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Full-script lyric transliterator (zero Gemini, zero dependencies):
- * - Online keyless transliteration via Google Translate dt=rm (100% accurate Kanji/Pinyin/Hangul/Cyrillic/Thai/etc.)
- * - Instant offline fallback: Hangul decomposition, complete Hepburn Kana, and common Kanji/Pinyin
+ * - Tier 1: Online keyless transliteration via Google Translate dt=rm with " || " batch delimiter & 429 cooldown
+ * - Tier 2: Zero-rate-limit kanjiapi.dev context-aware Kanji resolver + lyrical compound table + offline Kana/Hangul/Pinyin
  */
 object Romanizer {
     private val onlineCache = ConcurrentHashMap<String, List<String>>()
+    @Volatile private var googleCooldownUntilMs = 0L
+    private val kanjiApiCache = ConcurrentHashMap<Char, Pair<List<String>, List<String>>>()
+
+    private val PIPE_DELIM_REGEX = Regex("\\s*\\|\\|\\s*")
+    private val PIPE_TOKEN_REGEX = Regex("__\\s*PIPE\\s*__", RegexOption.IGNORE_CASE)
 
     fun hasNonLatinScript(text: String): Boolean {
         for (ch in text) {
@@ -35,6 +44,42 @@ object Romanizer {
         return if (hit.size == expectedSize) hit else null
     }
 
+    private fun detectSourceLang(lines: List<String>, targets: List<Int>): String {
+        var hasHangul = false
+        var hasCjk = false
+        for (idx in targets) {
+            for (ch in lines[idx]) {
+                val c = ch.code
+                if (c in 0x3040..0x30FF) return "ja"
+                if (c in 0xAC00..0xD7AF || c in 0x1100..0x11FF || c in 0x3130..0x318F) {
+                    hasHangul = true
+                } else if (c in 0x4E00..0x9FFF) {
+                    hasCjk = true
+                }
+            }
+        }
+        if (hasHangul) return "ko"
+        if (hasCjk) return "zh-CN"
+        return "auto"
+    }
+
+    private fun restorePipe(s: String): String = PIPE_TOKEN_REGEX.replace(s, "|")
+
+    private fun isKanji(ch: Char): Boolean = ch.code in 0x4E00..0x9FFF
+
+    private fun countNonLatin(text: String): Int {
+        var count = 0
+        for (ch in text) {
+            val c = ch.code
+            if (c in 0x0370..0x03FF || c in 0x0400..0x052F || c in 0x0590..0x06FF ||
+                c in 0x0900..0x0D7F || c in 0x0E00..0x0E7F ||
+                c in 0x1100..0x11FF || c in 0x3040..0x30FF ||
+                c in 0x3130..0x318F || c in 0x3400..0x9FFF || c in 0xAC00..0xD7A3
+            ) count++
+        }
+        return count
+    }
+
     suspend fun romanizeLinesOnline(lines: List<String>, cacheKey: String = ""): List<String> =
         withContext(Dispatchers.IO) {
             if (lines.isEmpty()) return@withContext emptyList()
@@ -45,78 +90,116 @@ object Romanizer {
             val targets = lines.indices.filter { hasNonLatinScript(lines[it]) }
             if (targets.isEmpty()) return@withContext out
 
-            val chunks = mutableListOf<List<Pair<Int, String>>>()
-            var cur = mutableListOf<Pair<Int, String>>()
-            var curLen = 0
-            for (idx in targets) {
-                val clean = lines[idx].replace("\r", "").replace("\n", " ").trim()
-                if (cur.size >= 20 || (cur.isNotEmpty() && curLen + clean.length + 1 > 1000)) {
-                    chunks.add(cur)
-                    cur = mutableListOf()
-                    curLen = 0
-                }
-                cur.add(idx to clean)
-                curLen += clean.length + 1
-            }
-            if (cur.isNotEmpty()) chunks.add(cur)
+            val sl = detectSourceLang(lines, targets)
 
-            var anyHit = false
-            for (chunk in chunks) {
-                val joined = chunk.joinToString("\n") { it.second }
-                val block = fetchTranslateRm(joined)
-                if (!block.isNullOrBlank()) {
-                    val split = block.replace("\r", "").split("\n")
-                    if (split.size == chunk.size) {
-                        anyHit = true
-                        for (i in chunk.indices) {
-                            val r = split[i].trim()
-                            out[chunk[i].first] = if (r.isNotBlank() && r != chunk[i].second) r else romanize(chunk[i].second)
-                        }
-                        continue
+            // Tier 1: Batched Google Translate dt=rm using " || " delimiter (never newline-collapsed)
+            if (System.currentTimeMillis() >= googleCooldownUntilMs) {
+                val chunks = mutableListOf<List<Pair<Int, String>>>()
+                var cur = mutableListOf<Pair<Int, String>>()
+                var curLen = 0
+                for (idx in targets) {
+                    val clean = lines[idx].replace("\r", "").replace("\n", " ").trim()
+                    val safeLen = clean.replace("|", "__PIPE__").length
+                    if (cur.size >= 22 || (cur.isNotEmpty() && curLen + safeLen + 4 > 1300)) {
+                        chunks.add(cur)
+                        cur = mutableListOf()
+                        curLen = 0
                     }
-                    // Sub-chunk fallback for exact alignment
-                    var s = 0
-                    while (s < chunk.size) {
-                        val sub = chunk.subList(s, minOf(s + 5, chunk.size))
-                        val subBlock = fetchTranslateRm(sub.joinToString("\n") { it.second })
-                        val subSplit = subBlock?.replace("\r", "")?.split("\n")
-                        if (subSplit != null && subSplit.size == sub.size) {
-                            anyHit = true
-                            for (j in sub.indices) {
-                                val r = subSplit[j].trim()
-                                out[sub[j].first] = if (r.isNotBlank() && r != sub[j].second) r else romanize(sub[j].second)
-                            }
-                        } else {
-                            for (item in sub) {
-                                val single = fetchTranslateRm(item.second)?.replace("\n", " ")?.trim().orEmpty()
-                                if (single.isNotBlank() && single != item.second) {
-                                    anyHit = true
-                                    out[item.first] = single
-                                } else {
-                                    out[item.first] = romanize(item.second)
+                    cur.add(idx to clean)
+                    curLen += safeLen + 4
+                }
+                if (cur.isNotEmpty()) chunks.add(cur)
+
+                for (chunk in chunks) {
+                    if (System.currentTimeMillis() < googleCooldownUntilMs) break
+                    val joined = chunk.joinToString(" || ") { it.second.replace("|", "__PIPE__") }
+                    val block = fetchTranslateRm(joined, sl)
+                    if (!block.isNullOrBlank()) {
+                        val split = PIPE_DELIM_REGEX.split(block.trim())
+                        if (split.size == chunk.size) {
+                            for (i in chunk.indices) {
+                                val r = restorePipe(split[i]).trim()
+                                if (r.isNotBlank() && r != chunk[i].second) {
+                                    out[chunk[i].first] = r
                                 }
                             }
+                        } else if (chunk.size == 1) {
+                            val r = restorePipe(block).trim()
+                            if (r.isNotBlank() && r != chunk[0].second) {
+                                out[chunk[0].first] = r
+                            }
                         }
-                        s += 5
-                    }
-                } else {
-                    for (item in chunk) {
-                        out[item.first] = romanize(item.second)
                     }
                 }
             }
 
-            if (anyHit) {
+            // Tier 2: Zero-rate-limit kanjiapi.dev + Japanese lyrical compounds + offline Kana/Hangul/Pinyin fallback
+            val unresolved = targets.filter { idx -> out[idx].isBlank() || hasNonLatinScript(out[idx]) }
+            if (unresolved.isNotEmpty()) {
+                if (sl == "ja") {
+                    val prepped = HashMap<Int, String>(unresolved.size)
+                    val missingKanji = linkedSetOf<Char>()
+                    for (idx in unresolved) {
+                        val line = applyJapaneseCompounds(lines[idx])
+                        prepped[idx] = line
+                        for (ch in line) {
+                            if (isKanji(ch) && !kanjiApiCache.containsKey(ch)) {
+                                missingKanji.add(ch)
+                            }
+                        }
+                    }
+
+                    if (missingKanji.isNotEmpty()) {
+                        for (batch in missingKanji.chunked(6)) {
+                            coroutineScope {
+                                batch.map { ch ->
+                                    async(Dispatchers.IO) { fetchKanjiApi(ch) }
+                                }.awaitAll()
+                            }
+                        }
+                    }
+
+                    for (idx in unresolved) {
+                        val baseLine = prepped[idx] ?: lines[idx]
+                        val kanaResolved = resolveKanjiWithApi(baseLine)
+                        val candidate = romanize(kanaResolved, preferJapanese = true)
+                        if (candidate.isNotBlank()) {
+                            val prev = out[idx]
+                            if (prev.isBlank() || !hasNonLatinScript(candidate) || countNonLatin(candidate) < countNonLatin(prev)) {
+                                out[idx] = candidate
+                            }
+                        }
+                    }
+                } else {
+                    for (idx in unresolved) {
+                        val candidate = romanize(lines[idx])
+                        if (candidate.isNotBlank()) {
+                            val prev = out[idx]
+                            if (prev.isBlank() || !hasNonLatinScript(candidate) || countNonLatin(candidate) < countNonLatin(prev)) {
+                                out[idx] = candidate
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Never poison onlineCache with partial or still-non-Latin results
+            val allComplete = targets.all { idx ->
+                val r = out[idx]
+                r.isNotBlank() && !hasNonLatinScript(r)
+            }
+            if (allComplete) {
                 if (onlineCache.size > 100) onlineCache.clear()
                 onlineCache[key] = out
             }
             out
         }
 
-    private fun fetchTranslateRm(text: String): String? {
+    private fun fetchTranslateRm(text: String, sl: String): String? {
+        if (System.currentTimeMillis() < googleCooldownUntilMs) return null
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=rm")
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=en&dt=rm")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 5500
@@ -128,8 +211,17 @@ object Romanizer {
             }
             val body = "q=" + URLEncoder.encode(text, "UTF-8")
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (code == 429) {
+                googleCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                return null
+            }
+            if (code !in 200..299) return null
             val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            if (raw.trimStart().startsWith("<")) {
+                googleCooldownUntilMs = System.currentTimeMillis() + 10 * 60 * 1000L
+                return null
+            }
             val root = JSONArray(raw)
             val segs = root.optJSONArray(0) ?: return null
             val sb = StringBuilder()
@@ -137,8 +229,8 @@ object Romanizer {
                 val seg = segs.optJSONArray(i) ?: continue
                 val rm = if (!seg.isNull(3)) seg.optString(3, "") else ""
                 if (rm.isNotBlank()) {
-                    if (sb.isNotEmpty()) sb.append('\n')
-                    sb.append(rm)
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(rm.trim())
                 }
             }
             if (sb.isEmpty()) {
@@ -146,8 +238,8 @@ object Romanizer {
                     val seg = segs.optJSONArray(i) ?: continue
                     val rm = if (!seg.isNull(2)) seg.optString(2, "") else ""
                     if (rm.isNotBlank()) {
-                        if (sb.isNotEmpty()) sb.append('\n')
-                        sb.append(rm)
+                        if (sb.isNotEmpty()) sb.append(' ')
+                        sb.append(rm.trim())
                     }
                 }
             }
@@ -157,6 +249,154 @@ object Romanizer {
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
         }
+    }
+
+    private fun fetchKanjiApi(ch: Char) {
+        if (kanjiApiCache.containsKey(ch)) return
+        var conn: HttpURLConnection? = null
+        try {
+            val encoded = URLEncoder.encode(ch.toString(), "UTF-8")
+            val url = URL("https://kanjiapi.dev/v1/kanji/$encoded")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", "Resonance-Android/1.1.1")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) return
+            val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val obj = JSONObject(raw)
+            val kunList = mutableListOf<String>()
+            val kunArr = obj.optJSONArray("kun_readings")
+            if (kunArr != null) {
+                for (i in 0 until kunArr.length()) {
+                    val s = kunArr.optString(i, "").trim()
+                    if (s.isNotEmpty()) kunList.add(s)
+                }
+            }
+            val onList = mutableListOf<String>()
+            val onArr = obj.optJSONArray("on_readings")
+            if (onArr != null) {
+                for (i in 0 until onArr.length()) {
+                    val s = onArr.optString(i, "").trim()
+                    if (s.isNotEmpty()) onList.add(s)
+                }
+            }
+            if (kunList.isNotEmpty() || onList.isNotEmpty()) {
+                if (kanjiApiCache.size > 2000) kanjiApiCache.clear()
+                kanjiApiCache[ch] = kunList to onList
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun applyJapaneseCompounds(text: String): String {
+        var work = text
+        for ((jp, kana) in JP_COMPOUND_KANA) {
+            if (work.contains(jp)) {
+                work = work.replace(jp, kana)
+            }
+        }
+        return work
+    }
+
+    private fun cleanKanjiReading(raw: String): String = raw.replace("-", "").trim()
+
+    private fun resolveKanjiWithApi(text: String): String {
+        val sb = StringBuilder(text.length * 2)
+        var lastKanjiKana = ""
+        for (i in text.indices) {
+            val ch = text[i]
+            if (ch == '々' && lastKanjiKana.isNotEmpty()) {
+                sb.append(lastKanjiKana)
+                continue
+            }
+            if (!isKanji(ch)) {
+                sb.append(ch)
+                continue
+            }
+            val prevIsKanji = i > 0 && isKanji(text[i - 1])
+            val nextIsKanji = i + 1 < text.length && isKanji(text[i + 1])
+            val nextIsHiragana = i + 1 < text.length && text[i + 1].code in 0x3040..0x309F
+            val readings = kanjiApiCache[ch]
+            var chosen: String? = null
+
+            if (readings != null) {
+                val (kunList, onList) = readings
+                if (nextIsHiragana && kunList.isNotEmpty()) {
+                    val following = text.substring(i + 1)
+                    var bestStem: String? = null
+                    var bestMatchLen = 0
+                    for (r in kunList) {
+                        val cleaned = cleanKanjiReading(r)
+                        val dot = cleaned.indexOf('.')
+                        if (dot > 0 && dot < cleaned.length - 1) {
+                            val stem = cleaned.substring(0, dot)
+                            val okuri = cleaned.substring(dot + 1)
+                            if (following.startsWith(okuri) && okuri.length > bestMatchLen) {
+                                bestMatchLen = okuri.length
+                                bestStem = stem
+                            }
+                        }
+                    }
+                    if (bestStem == null) {
+                        val nextChar = following.firstOrNull()
+                        if (nextChar != null) {
+                            for (r in kunList) {
+                                val cleaned = cleanKanjiReading(r)
+                                val dot = cleaned.indexOf('.')
+                                if (dot > 0 && dot < cleaned.length - 1) {
+                                    val stem = cleaned.substring(0, dot)
+                                    val okuri = cleaned.substring(dot + 1)
+                                    if (okuri.firstOrNull() == nextChar) {
+                                        bestStem = stem
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    chosen = bestStem
+                }
+
+                if (chosen == null && (prevIsKanji || nextIsKanji) && onList.isNotEmpty()) {
+                    chosen = onList.firstNotNullOfOrNull { cleanKanjiReading(it).ifBlank { null } }
+                }
+
+                if (chosen == null && !prevIsKanji && !nextIsKanji) {
+                    chosen = JP_STANDALONE_KANA[ch]
+                }
+
+                if (chosen == null && kunList.isNotEmpty()) {
+                    val standaloneKun = kunList.firstOrNull { !it.contains('.') }
+                        ?.let { cleanKanjiReading(it) }
+                        ?.ifBlank { null }
+                    chosen = standaloneKun ?: kunList.firstNotNullOfOrNull { r ->
+                        val cleaned = cleanKanjiReading(r)
+                        val dot = cleaned.indexOf('.')
+                        (if (dot > 0) cleaned.substring(0, dot) else cleaned).ifBlank { null }
+                    }
+                }
+
+                if (chosen == null && onList.isNotEmpty()) {
+                    chosen = onList.firstNotNullOfOrNull { cleanKanjiReading(it).ifBlank { null } }
+                }
+            } else if (!prevIsKanji && !nextIsKanji) {
+                chosen = JP_STANDALONE_KANA[ch]
+            }
+
+            if (!chosen.isNullOrBlank()) {
+                sb.append(chosen)
+                lastKanjiKana = chosen
+            } else {
+                sb.append(ch)
+                lastKanjiKana = ""
+            }
+        }
+        return sb.toString()
     }
 
     // Korean Revised Romanization Jamo tables
@@ -240,7 +480,38 @@ object Romanizer {
         'バ' to "ba", 'ビ' to "bi", 'ブ' to "bu", 'ベ' to "be", 'ボ' to "bo",
         'パ' to "pa", 'ピ' to "pi", 'プ' to "pu", 'ペ' to "pe", 'ポ' to "po",
         'ァ' to "a", 'ィ' to "i", 'ゥ' to "u", 'ェ' to "e", 'ォ' to "o",
-        'ャ' to "ya", 'ュ' to "yu", 'ョ' to "yo", 'ヴ' to "vu"
+        'ャ' to "ya", 'ュ' to "yu", 'ョ' to "yo", 'ヴ' to "vu",
+        'ヵ' to "ka", 'ヶ' to "ka", 'ゐ' to "i", 'ゑ' to "e", 'ヰ' to "i", 'ヱ' to "e"
+    )
+
+    // Multi-character Japanese lyrical words & compounds -> Kana (longest-first)
+    private val JP_COMPOUND_KANA: List<Pair<String, String>> = listOf(
+        "何もかも" to "なにもかも", "何もない" to "なにもない", "吹き飛ば" to "ふきとば",
+        "水溜り" to "みずたまり", "大きい" to "おおきい", "大きな" to "おおきな",
+        "突っ込" to "つっこ", "呑み込" to "のみこ", "聞いた" to "きいた",
+        "言った" to "いった", "言えぬ" to "いえぬ", "待って" to "まって",
+        "呼んで" to "よんで", "欲しい" to "ほしい", "捨てて" to "すてて",
+        "合った" to "あった", "過ぎる" to "すぎる",
+        "貴方" to "あなた", "生活" to "せいかつ", "退屈" to "たいくつ",
+        "窮屈" to "きゅうくつ", "社会" to "しゃかい", "青嵐" to "せいらん",
+        "言葉" to "ことば", "僕ら" to "ぼくら", "本当" to "ほんとう",
+        "随分" to "ずいぶん", "思い" to "おもい", "気分" to "きぶん",
+        "丸く" to "まるく", "酷い" to "ひどい", "壊す" to "こわす",
+        "世界" to "せかい", "太陽" to "たいよう", "部屋" to "へや",
+        "彼女" to "かのじょ", "笑顔" to "えがお", "未来" to "みらい",
+        "奇跡" to "きせき", "約束" to "やくそく", "記憶" to "きおく",
+        "今日" to "きょう", "明日" to "あした", "昨日" to "きのう",
+        "季節" to "きせつ", "永遠" to "えいえん", "気持" to "きも",
+        "大事" to "だいじ", "一人" to "ひとり", "二人" to "ふたり",
+        "星空" to "ほしぞら", "青空" to "あおぞら", "秘密" to "ひみつ",
+        "希望" to "きぼう", "日々" to "ひび", "人々" to "ひとびと",
+        "時々" to "ときどき", "色々" to "いろいろ"
+    ).sortedByDescending { it.first.length }
+
+    // Standalone lyrical Kanji -> Kana (applied when not adjacent to another Kanji)
+    private val JP_STANDALONE_KANA = mapOf(
+        '嵐' to "あらし", '風' to "かぜ", '雨' to "あめ", '空' to "そら",
+        '街' to "まち", '足' to "あし", '目' to "め", '型' to "かた"
     )
 
     // Common 2-character J-Pop Kanji compounds
@@ -250,7 +521,9 @@ object Romanizer {
         "約束" to "yakusoku", "記憶" to "kioku", "言葉" to "kotoba", "今日" to "kyou",
         "明日" to "ashita", "昨日" to "kinou", "季節" to "kisetsu", "永遠" to "eien",
         "気持" to "kimo", "大事" to "daiji", "一人" to "hitori", "二人" to "futari",
-        "星空" to "hoshizora", "青空" to "aozora", "秘密" to "himitsu", "希望" to "kibou"
+        "星空" to "hoshizora", "青空" to "aozora", "秘密" to "himitsu", "希望" to "kibou",
+        "貴方" to "anata", "生活" to "seikatsu", "退屈" to "taikutsu", "窮屈" to "kyuukutsu",
+        "社会" to "shakai", "青嵐" to "seiran", "随分" to "zuibun", "気分" to "kibun"
     )
 
     // ~250 high-frequency J-Pop / Anime lyric Kanji readings
@@ -317,7 +590,9 @@ object Romanizer {
         '割' to "wa", '壊' to "kowa", '崩' to "kuzu", '救' to "suku", '助' to "tasu",
         '許' to "yuru", '謝' to "ayama", '怒' to "oko", '焦' to "ase", '震' to "furu",
         '鼓' to "ko", '動' to "dou", '血' to "chi", '体' to "karada", '指' to "yubi",
-        '唇' to "kuchibiru", '髪' to "kami", '肩' to "kata", '背' to "se", '足' to "ashi"
+        '唇' to "kuchibiru", '髪' to "kami", '肩' to "kata", '背' to "se", '足' to "ashi",
+        '嵐' to "arashi", '型' to "kata", '酷' to "hido", '丸' to "maru", '捨' to "su",
+        '欲' to "ho", '突' to "tsu", '呑' to "no", '込' to "ko", '溜' to "tama"
     )
 
     // ~250 high-frequency C-Pop Mandarin Pinyin characters
@@ -411,19 +686,21 @@ object Romanizer {
      * Converts Korean Hangul, Japanese Kana/Kanji, and Mandarin Hanzi into clean Latin phonetics.
      * Returns empty string if input has no CJK/Korean script.
      */
-    fun romanize(text: String): String {
+    fun romanize(text: String, preferJapanese: Boolean = false): String {
         if (text.isBlank() || !hasNonLatinCjk(text)) return ""
 
         val hasKana = text.any { it.code in 0x3040..0x30FF }
         val hasHangul = text.any { it.code in 0xAC00..0xD7A3 }
+        val isJapanese = (preferJapanese || hasKana) && !hasHangul
+        val input = if (isJapanese) applyJapaneseCompounds(text) else text
 
-        val sb = StringBuilder(text.length * 2)
+        val sb = StringBuilder(input.length * 2)
         var i = 0
         var lastWasRom = false
         var doubleNextConsonant = false
 
-        while (i < text.length) {
-            val ch = text[i]
+        while (i < input.length) {
+            val ch = input[i]
             val code = ch.code
 
             // 1. Korean Hangul algorithmic decomposition (U+AC00..U+D7A3)
@@ -460,8 +737,8 @@ object Romanizer {
             }
 
             // 4. Japanese 2-char Kana digraphs
-            if (i + 1 < text.length) {
-                val pair = text.substring(i, i + 2)
+            if (i + 1 < input.length) {
+                val pair = input.substring(i, i + 2)
                 val dig = KANA_DIGRAPHS[pair]
                 if (dig != null) {
                     if (doubleNextConsonant && dig.isNotEmpty()) {
@@ -490,8 +767,8 @@ object Romanizer {
 
             // 6. CJK Ideographs (2-char J-Pop compounds, then single Kanji/Pinyin)
             if (code in 0x4E00..0x9FFF) {
-                if (hasKana && !hasHangul && i + 1 < text.length) {
-                    val comp = JP_COMPOUNDS[text.substring(i, i + 2)]
+                if (isJapanese && i + 1 < input.length) {
+                    val comp = JP_COMPOUNDS[input.substring(i, i + 2)]
                     if (comp != null) {
                         if (doubleNextConsonant && comp.isNotEmpty()) {
                             sb.append(comp[0])
@@ -503,7 +780,7 @@ object Romanizer {
                         continue
                     }
                 }
-                val mapped = if (hasKana && !hasHangul) {
+                val mapped = if (isJapanese) {
                     JP_KANJI[ch] ?: ZH_PINYIN[ch]
                 } else {
                     ZH_PINYIN[ch] ?: JP_KANJI[ch]
@@ -513,11 +790,11 @@ object Romanizer {
                         sb.append(mapped[0])
                         doubleNextConsonant = false
                     }
-                    if (!hasKana && sb.isNotEmpty() && sb.last().isLetter()) {
+                    if (!isJapanese && sb.isNotEmpty() && sb.last().isLetter()) {
                         sb.append(' ')
                     }
                     sb.append(mapped)
-                    if (!hasKana) sb.append(' ')
+                    if (!isJapanese) sb.append(' ')
                     lastWasRom = true
                 } else {
                     sb.append(ch)
@@ -529,7 +806,7 @@ object Romanizer {
 
             // Pass through punctuation, spaces, and existing Latin characters
             doubleNextConsonant = false
-            if (ch == '　') {
+            if (ch == '　' || ch == '・') {
                 sb.append(' ')
             } else {
                 sb.append(ch)
