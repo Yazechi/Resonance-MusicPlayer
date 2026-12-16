@@ -86,6 +86,8 @@ class LocalStore(context: Context) {
     // ── Favorites ─────────────────────────────────────────────────────────
     fun getFavorites(): MutableList<Track> = readTrackList(favFile)
 
+    fun saveFavorites(tracks: List<Track>) = writeTrackList(favFile, tracks)
+
     fun isFavorite(trackId: String): Boolean = getFavorites().any { it.id == trackId }
 
     fun toggleFavorite(track: Track): Boolean {
@@ -565,21 +567,27 @@ class LocalStore(context: Context) {
         file.writeText(arr.toString())
     }
 
-    private fun trackToJson(t: Track) = JSONObject().apply {
+    fun trackToJson(t: Track) = JSONObject().apply {
         put("id", t.id)
         put("title", t.title)
         put("uploader", t.uploader)
         put("duration", t.duration)
         put("durationSeconds", t.durationSeconds)
         put("thumbnail", t.thumbnail)
+        if (t.source != "youtube") put("source", t.source)
+        if (t.localUri.isNotBlank()) put("localUri", t.localUri)
+        if (t.offlinePath.isNotBlank()) put("offlinePath", t.offlinePath)
     }
 
-    private fun jsonToTrack(o: JSONObject) = Track(
+    fun jsonToTrack(o: JSONObject) = Track(
         id = o.optString("id", ""),
         title = o.optString("title", ""),
         uploader = o.optString("uploader", ""),
         duration = o.optString("duration", ""),
         durationSeconds = o.optInt("durationSeconds", 0),
-        thumbnail = o.optString("thumbnail", "")
+        thumbnail = o.optString("thumbnail", ""),
+        source = o.optString("source", "youtube").ifBlank { "youtube" },
+        localUri = o.optString("localUri", ""),
+        offlinePath = o.optString("offlinePath", "")
     )
 }
