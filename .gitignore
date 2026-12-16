@@ -32,6 +32,7 @@ track-audio-memory.json
 track-features.json
 local-library.json
 lore-cache.json
+kanji-readings.json
 feature-settings.json
 offline-index.json
 cache/

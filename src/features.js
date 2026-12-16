@@ -16,11 +16,12 @@ const LOCAL_LIBRARY_PATH = path.join(ROOT_DIR, "local-library.json");
 const LORE_CACHE_PATH = path.join(ROOT_DIR, "lore-cache.json");
 const FEATURE_SETTINGS_PATH = path.join(ROOT_DIR, "feature-settings.json");
 const DSP_PRESETS_PATH = path.join(ROOT_DIR, "dsp-presets.json");
+const KANJI_READINGS_PATH = path.join(ROOT_DIR, "kanji-readings.json");
 const OFFLINE_INDEX_PATH = path.join(CACHE_DIR, "index.json");
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const LOCAL_AUDIO_EXTS = new Set([".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus", ".aac"]);
-const USER_AGENT = "Resonance/1.1.0 (https://github.com/Yazechi/Resonance-MusicPlayer)";
+const USER_AGENT = "Resonance/1.1.1 (https://github.com/Yazechi/Resonance-MusicPlayer)";
 
 // ── Atomic JSON Persistence ────────────────────────────────────────────────
 
@@ -388,6 +389,9 @@ let localLibraryStore = readJsonSafe(LOCAL_LIBRARY_PATH, []);
 let loreCacheStore = toNullProtoDict(readJsonSafe(LORE_CACHE_PATH, {}));
 let offlineIndexStore = toNullProtoDict(readJsonSafe(OFFLINE_INDEX_PATH, {}));
 let dspPresetsStore = readJsonSafe(DSP_PRESETS_PATH, []);
+let kanjiReadingsStore = toNullProtoDict(readJsonSafe(KANJI_READINGS_PATH, {}));
+
+const LEGACY_FAKE_DISCORD_CLIENT_ID = "1300000000000000000";
 
 const DEFAULT_FEATURE_SETTINGS = {
   sponsorBlockEnabled: true,
@@ -396,13 +400,26 @@ const DEFAULT_FEATURE_SETTINGS = {
   perTrackAudioMemory: true,
   listenBrainzToken: "",
   discordRpcEnabled: true,
-  discordClientId: "1300000000000000000"
+  discordClientId: ""
 };
 
-let featureSettings = {
-  ...DEFAULT_FEATURE_SETTINGS,
-  ...readJsonSafe(FEATURE_SETTINGS_PATH, {})
-};
+function normalizeFeatureSettings(raw = {}) {
+  const merged = {
+    ...DEFAULT_FEATURE_SETTINGS,
+    ...(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {})
+  };
+  const rawCid = typeof merged.discordClientId === "string" ? merged.discordClientId.trim() : "";
+  merged.discordClientId = (!rawCid || rawCid === LEGACY_FAKE_DISCORD_CLIENT_ID || !/^\d{17,20}$/.test(rawCid))
+    ? ""
+    : rawCid;
+  return merged;
+}
+
+const rawSavedFeatureSettings = readJsonSafe(FEATURE_SETTINGS_PATH, {});
+let featureSettings = normalizeFeatureSettings(rawSavedFeatureSettings);
+if (rawSavedFeatureSettings && rawSavedFeatureSettings.discordClientId === LEGACY_FAKE_DISCORD_CLIENT_ID) {
+  try { writeJsonAtomic(FEATURE_SETTINGS_PATH, featureSettings); } catch {}
+}
 
 export function getFeatureSettings() {
   return { ...featureSettings };
@@ -433,10 +450,17 @@ export function updateFeatureSettings(partial = {}) {
   if (typeof partial.discordRpcEnabled === "boolean") {
     next.discordRpcEnabled = partial.discordRpcEnabled;
   }
-  if (typeof partial.discordClientId === "string" && /^\d{17,20}$/.test(partial.discordClientId.trim())) {
-    next.discordClientId = partial.discordClientId.trim();
+  if (partial.discordClientId !== undefined) {
+    const cid = typeof partial.discordClientId === "string" ? partial.discordClientId.trim() : "";
+    if (cid === "") {
+      next.discordClientId = "";
+    } else if (/^\d{17,20}$/.test(cid)) {
+      next.discordClientId = cid;
+    } else {
+      throw new Error("Discord Application ID must be a 17-20 digit number");
+    }
   }
-  featureSettings = next;
+  featureSettings = normalizeFeatureSettings(next);
   writeJsonAtomic(FEATURE_SETTINGS_PATH, featureSettings);
   return { ...featureSettings };
 }
@@ -768,19 +792,36 @@ export async function getSponsorSegments(videoId) {
   }
 }
 
-// ── Keyless Full-Script Lyrics Romanization (Google Translate dt=rm + Cache) ─
+// ── Keyless Full-Script Lyrics Romanization (Google dt=rm + Structural/KanjiAPI Fallback) ─
 
 const romanizeCache = new Map();
+const romanizeInFlight = new Map();
 const ROMANIZE_TTL_MS = 2 * 60 * 60 * 1000;
-const NON_LATIN_SCRIPT_RE = /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7A3]/;
+const GOOGLE_ROM_COOLDOWN_MS = 10 * 60 * 1000;
+let googleRomCooldownUntil = 0;
 
-async function fetchGoogleRomanizeChunk(chunkText) {
+const NON_LATIN_SCRIPT_RE = /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF]/;
+const KANJI_RE = /[\u4E00-\u9FFF]/;
+const HIRAGANA_RE = /[\u3041-\u3096]/;
+
+function detectRomanizeSourceLang(lines = []) {
+  const sample = lines.join("\n");
+  if (/[\u3040-\u30FF]/.test(sample)) return "ja";
+  if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(sample)) return "ko";
+  if (/[\u4E00-\u9FFF]/.test(sample)) return "zh-CN";
+  return "auto";
+}
+
+async function fetchGoogleRomanizeChunk(chunkText, sl = "auto") {
+  if (Date.now() < googleRomCooldownUntil) {
+    return { text: null, rateLimited: true };
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6500);
   try {
     const body = new URLSearchParams({ q: chunkText }).toString();
     const res = await fetch(
-      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=rm",
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=en&dt=rm`,
       {
         method: "POST",
         headers: {
@@ -792,31 +833,630 @@ async function fetchGoogleRomanizeChunk(chunkText) {
         signal: ctrl.signal
       }
     );
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
-    // With dt=rm, data[0] contains segments; the source transliteration lives in index 3 (or 2) of the rm item
-    let rom = "";
+    if (res.status === 429 || res.status === 403) {
+      googleRomCooldownUntil = Date.now() + GOOGLE_ROM_COOLDOWN_MS;
+      return { text: null, rateLimited: true };
+    }
+    if (!res.ok) return { text: null, rateLimited: false };
+
+    const rawText = await res.text();
+    if (!rawText || rawText.trimStart().startsWith("<")) {
+      googleRomCooldownUntil = Date.now() + GOOGLE_ROM_COOLDOWN_MS;
+      return { text: null, rateLimited: true };
+    }
+
+    let data = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      googleRomCooldownUntil = Date.now() + GOOGLE_ROM_COOLDOWN_MS;
+      return { text: null, rateLimited: true };
+    }
+
+    if (!Array.isArray(data) || !Array.isArray(data[0])) {
+      return { text: null, rateLimited: false };
+    }
+
+    const parts3 = [];
     for (const seg of data[0]) {
-      if (Array.isArray(seg)) {
-        if (typeof seg[3] === "string" && seg[3].trim()) {
-          rom += (rom ? "\n" : "") + seg[3];
-        }
+      if (Array.isArray(seg) && typeof seg[3] === "string" && seg[3].trim()) {
+        parts3.push(seg[3].trim());
       }
     }
+    let rom = parts3.join(" ").trim();
     if (!rom) {
+      const parts2 = [];
       for (const seg of data[0]) {
         if (Array.isArray(seg) && typeof seg[2] === "string" && seg[2].trim()) {
-          rom += (rom ? "\n" : "") + seg[2];
+          parts2.push(seg[2].trim());
         }
       }
+      rom = parts2.join(" ").trim();
     }
-    return rom || null;
+    return { text: rom || null, rateLimited: false };
   } catch {
-    return null;
+    return { text: null, rateLimited: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ── Tier 2 Algorithmic Transliterators (Hangul, Cyrillic, Greek, Hepburn Kana, KanjiAPI) ─
+
+const HANGUL_L = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+const HANGUL_V = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+const HANGUL_T = ["", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
+const HANGUL_T_LIAISON = ["", "g", "kk", "gs", "n", "nj", "nh", "d", "r", "lg", "lm", "lb", "ls", "lt", "lp", "lh", "m", "b", "bs", "s", "ss", "ng", "j", "ch", "k", "t", "p", ""];
+const HANGUL_COMPAT_JAMO = {
+  "ㄱ": "g", "ㄲ": "kk", "ㄳ": "gs", "ㄴ": "n", "ㄵ": "nj", "ㄶ": "nh", "ㄷ": "d", "ㄸ": "tt",
+  "ㄹ": "r", "ㄺ": "lg", "ㄻ": "lm", "ㄼ": "lb", "ㄽ": "ls", "ㄾ": "lt", "ㄿ": "lp", "ㅀ": "lh",
+  "ㅁ": "m", "ㅂ": "b", "ㅃ": "pp", "ㅄ": "bs", "ㅅ": "s", "ㅆ": "ss", "ㅇ": "", "ㅈ": "j",
+  "ㅉ": "jj", "ㅊ": "ch", "ㅋ": "k", "ㅌ": "t", "ㅍ": "p", "ㅎ": "h",
+  "ㅏ": "a", "ㅐ": "ae", "ㅑ": "ya", "ㅒ": "yae", "ㅓ": "eo", "ㅔ": "e", "ㅕ": "yeo", "ㅖ": "ye",
+  "ㅗ": "o", "ㅘ": "wa", "ㅙ": "wae", "ㅚ": "oe", "ㅛ": "yo", "ㅜ": "u", "ㅝ": "wo", "ㅞ": "we",
+  "ㅟ": "wi", "ㅠ": "yu", "ㅡ": "eu", "ㅢ": "ui", "ㅣ": "i"
+};
+
+function romanizeHangul(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xAC00 && code <= 0xD7A3) {
+      const sIndex = code - 0xAC00;
+      const l = Math.floor(sIndex / 588);
+      const v = Math.floor((sIndex % 588) / 28);
+      const t = sIndex % 28;
+      let coda = HANGUL_T[t];
+      if (t !== 0 && i + 1 < str.length) {
+        const nextCode = str.charCodeAt(i + 1);
+        if (nextCode >= 0xAC00 && nextCode <= 0xD7A3) {
+          const nextL = Math.floor((nextCode - 0xAC00) / 588);
+          if (nextL === 11) { // Next syllable begins with ㅇ (vowel onset)
+            coda = HANGUL_T_LIAISON[t];
+          }
+        }
+      }
+      out += HANGUL_L[l] + HANGUL_V[v] + coda;
+    } else if (code >= 0x3131 && code <= 0x3163) {
+      out += HANGUL_COMPAT_JAMO[str[i]] ?? "";
+    } else if (code >= 0x1100 && code <= 0x1112) {
+      out += HANGUL_L[code - 0x1100] ?? "";
+    } else if (code >= 0x1161 && code <= 0x1175) {
+      out += HANGUL_V[code - 0x1161] ?? "";
+    } else if (code >= 0x11A8 && code <= 0x11C2) {
+      out += HANGUL_T[code - 0x11A7] ?? "";
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+const CYRILLIC_GREEK_MAP = {
+  // Cyrillic
+  "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z",
+  "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
+  "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+  "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+  "є": "ye", "і": "i", "ї": "yi", "ґ": "g", "ђ": "dj", "ј": "j", "љ": "lj", "њ": "nj", "ћ": "c", "џ": "dz",
+  "ў": "w", "қ": "q", "ғ": "gh", "ҳ": "h", "ҷ": "j", "ә": "a", "ө": "o", "ү": "u", "ң": "ng",
+  // Greek
+  "α": "a", "ά": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "έ": "e", "ζ": "z", "η": "i", "ή": "i",
+  "θ": "th", "ι": "i", "ί": "i", "ϊ": "i", "ΐ": "i", "κ": "k", "λ": "l", "μ": "m", "ν": "n",
+  "ξ": "x", "ο": "o", "ό": "o", "π": "p", "ρ": "r", "σ": "s", "ς": "s", "τ": "t", "υ": "y", "ύ": "y",
+  "ϋ": "y", "ΰ": "y", "φ": "f", "χ": "ch", "ψ": "ps", "ω": "o", "ώ": "o"
+};
+
+function romanizeCyrillicAndGreek(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    const lower = ch.toLowerCase();
+    if (Object.hasOwn(CYRILLIC_GREEK_MAP, lower)) {
+      const mapped = CYRILLIC_GREEK_MAP[lower];
+      if (ch !== lower && mapped) {
+        out += mapped[0].toUpperCase() + mapped.slice(1);
+      } else {
+        out += mapped;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function katakanaToHiragana(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0x30A1 && code <= 0x30F6) {
+      out += String.fromCharCode(code - 0x60);
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+const KANA_DIGRAPHS = {
+  "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo",
+  "しゃ": "sha", "しゅ": "shu", "しょ": "sho", "しぇ": "she",
+  "ちゃ": "cha", "ちゅ": "chu", "ちょ": "cho", "ちぇ": "che",
+  "にゃ": "nya", "にゅ": "nyu", "にょ": "nyo",
+  "ひゃ": "hya", "ひゅ": "hyu", "ひょ": "hyo",
+  "みゃ": "mya", "みゅ": "myu", "みょ": "myo",
+  "りゃ": "rya", "りゅ": "ryu", "りょ": "ryo",
+  "ぎゃ": "gya", "ぎゅ": "gyu", "ぎょ": "gyo",
+  "じゃ": "ja", "じゅ": "ju", "じょ": "jo", "じぇ": "je",
+  "ぢゃ": "ja", "ぢゅ": "ju", "ぢょ": "jo",
+  "びゃ": "bya", "びゅ": "byu", "びょ": "byo",
+  "ぴゃ": "pya", "ぴゅ": "pyu", "ぴょ": "pyo",
+  "ふぁ": "fa", "ふぃ": "fi", "ふぇ": "fe", "ふぉ": "fo", "ふゅ": "fyu",
+  "てぃ": "ti", "でぃ": "di", "てゅ": "tyu", "でゅ": "dyu",
+  "とぅ": "tu", "どぅ": "du",
+  "うぃ": "wi", "うぇ": "we", "うぉ": "wo",
+  "ゔぁ": "va", "ゔぃ": "vi", "ゔぇ": "ve", "ゔぉ": "vo", "ゔゅ": "vyu",
+  "つぁ": "tsa", "つぃ": "tsi", "つぇ": "tse", "つぉ": "tso"
+};
+
+const KANA_SINGLE = {
+  "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
+  "か": "ka", "き": "ki", "く": "ku", "け": "ke", "こ": "ko",
+  "さ": "sa", "し": "shi", "す": "su", "せ": "se", "そ": "so",
+  "た": "ta", "ち": "chi", "つ": "tsu", "て": "te", "と": "to",
+  "な": "na", "に": "ni", "ぬ": "nu", "ね": "ne", "の": "no",
+  "は": "ha", "ひ": "hi", "ふ": "fu", "へ": "he", "ほ": "ho",
+  "ま": "ma", "み": "mi", "む": "mu", "め": "me", "も": "mo",
+  "や": "ya", "ゆ": "yu", "よ": "yo",
+  "ら": "ra", "り": "ri", "る": "ru", "れ": "re", "ろ": "ro",
+  "わ": "wa", "ゐ": "i", "ゑ": "e", "を": "o", "ん": "n",
+  "が": "ga", "ぎ": "gi", "ぐ": "gu", "げ": "ge", "ご": "go",
+  "ざ": "za", "じ": "ji", "ず": "zu", "ぜ": "ze", "ぞ": "zo",
+  "だ": "da", "ぢ": "ji", "づ": "zu", "で": "de", "ど": "do",
+  "ば": "ba", "び": "bi", "ぶ": "bu", "べ": "be", "ぼ": "bo",
+  "ぱ": "pa", "ぴ": "pi", "ぷ": "pu", "ぺ": "pe", "ぽ": "po",
+  "ゔ": "vu",
+  "ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o",
+  "ゃ": "ya", "ゅ": "yu", "ょ": "yo", "ゎ": "wa", "ヵ": "ka", "ヶ": "ke"
+};
+
+function kanaToHepburn(rawStr) {
+  // Normalize Japanese punctuation and katakana -> hiragana (preserving ー)
+  let s = String(rawStr || "")
+    .replace(/[「『]/g, '"')
+    .replace(/[」』]/g, '"')
+    .replace(/、/g, ", ")
+    .replace(/。/g, ". ")
+    .replace(/[・　]/g, " ")
+    .replace(/[〜～]/g, "~")
+    .replace(/！/g, "!")
+    .replace(/？/g, "?")
+    .replace(/（/g, "(")
+    .replace(/）/g, ")");
+
+  s = katakanaToHiragana(s);
+  // Expand kana iteration marks ゝ/ゞ
+  s = s.replace(/(.)[ゝヽ]/g, "$1$1").replace(/(.)[ゞヾ]/g, "$1$1");
+
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+
+    // Sokuon (っ) gemination
+    if (ch === "っ") {
+      const nextPair = s.slice(i + 1, i + 3);
+      const nextSingle = s[i + 1] || "";
+      const nextRom = KANA_DIGRAPHS[nextPair] || KANA_SINGLE[nextSingle] || "";
+      if (nextRom) {
+        if (nextRom.startsWith("ch")) {
+          out += "t";
+        } else if (/^[a-z]/.test(nextRom) && !/^[aeiou]/.test(nextRom)) {
+          out += nextRom[0];
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // Long vowel mark (ー)
+    if (ch === "ー") {
+      const lastChar = out[out.length - 1] || "";
+      if (/[aeiou]/i.test(lastChar)) {
+        out += lastChar.toLowerCase();
+      }
+      i += 1;
+      continue;
+    }
+
+    // Syllabic ん before vowels or y -> n'
+    if (ch === "ん") {
+      const nextPair = s.slice(i + 1, i + 3);
+      const nextSingle = s[i + 1] || "";
+      const nextRom = KANA_DIGRAPHS[nextPair] || KANA_SINGLE[nextSingle] || "";
+      if (nextRom && /^[aeiouy]/.test(nextRom)) {
+        out += "n'";
+      } else {
+        out += "n";
+      }
+      i += 1;
+      continue;
+    }
+
+    // Standalone particle は -> wa, へ -> e, を -> o with clean spacing
+    const prevIsSpaceOrStart = i === 0 || /[\s,."'(]/.test(s[i - 1]);
+    const nextIsSpaceOrEnd = i + 1 >= s.length || /[\s,."')!?]/.test(s[i + 1]);
+    if (ch === "は" && prevIsSpaceOrStart && nextIsSpaceOrEnd) {
+      out += "wa";
+      i += 1;
+      continue;
+    }
+    if (ch === "へ" && prevIsSpaceOrStart && nextIsSpaceOrEnd) {
+      out += "e";
+      i += 1;
+      continue;
+    }
+    if (ch === "を") {
+      if (out.length > 0 && !/[\s"'(]$/.test(out)) out += " ";
+      out += "o";
+      if (i + 1 < s.length && !/[\s,."')!?]/.test(s[i + 1])) out += " ";
+      i += 1;
+      continue;
+    }
+
+    // Digraphs
+    const pair = s.slice(i, i + 2);
+    if (Object.hasOwn(KANA_DIGRAPHS, pair)) {
+      out += KANA_DIGRAPHS[pair];
+      i += 2;
+      continue;
+    }
+
+    // Single kana
+    if (Object.hasOwn(KANA_SINGLE, ch)) {
+      out += KANA_SINGLE[ch];
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+// Curated high-frequency lyrical compound & word readings (longest-match first)
+// Optional 3rd element `true` marks verb/adjective stems that attach directly to following Hiragana okurigana.
+const JP_LYRIC_COMPOUND_MAP = [
+  ["何もかも", "なにもかも"],
+  ["何もない", "なにもない"],
+  ["吹き飛ば", "ふきとば", true],
+  ["突っ込", "つっこ", true],
+  ["呑み込", "のみこ", true],
+  ["飲み込", "のみこ", true],
+  ["愛して", "あいして"],
+  ["水溜り", "みずたまり"],
+  ["水たまり", "みずたまり"],
+  ["大きい", "おおきい"],
+  ["大きな", "おおきな"],
+  ["待って", "まって"],
+  ["呼んで", "よんで"],
+  ["捨てて", "すてて"],
+  ["欲しい", "ほしい"],
+  ["過ぎる", "すぎる"],
+  ["言えぬ", "いえぬ"],
+  ["言った", "いった"],
+  ["聞いた", "きいた"],
+  ["聴いた", "きいた"],
+  ["合った", "あった"],
+  ["会った", "あった"],
+  ["丸く", "まるく"],
+  ["酷い", "ひどい"],
+  ["壊す", "こわす"],
+  ["壊れ", "こわれ", true],
+  ["貴方", "あなた"],
+  ["本当", "ほんとう"],
+  ["生活", "せいかつ"],
+  ["退屈", "たいくつ"],
+  ["窮屈", "きゅうくつ"],
+  ["社会", "しゃかい"],
+  ["青嵐", "せいらん"],
+  ["言葉", "ことば"],
+  ["僕ら", "ぼくら"],
+  ["僕達", "ぼくたち"],
+  ["君ら", "きみら"],
+  ["誰も", "だれも"],
+  ["随分", "ずいぶん"],
+  ["思い", "おもい"],
+  ["想い", "おもい"],
+  ["気分", "きぶん"],
+  ["世界", "せかい"],
+  ["未来", "みらい"],
+  ["時間", "じかん"],
+  ["笑顔", "えがお"],
+  ["昨日", "きのう"],
+  ["今日", "きょう"],
+  ["明日", "あした"],
+  ["夜空", "よぞら"],
+  ["太陽", "たいよう"],
+  ["人々", "ひとびと"],
+  ["日々", "ひび"],
+  ["時々", "ときどき"],
+  ["様々", "さまざま"],
+  ["段々", "だんだん"],
+  ["徐々", "じょじょ"],
+  ["嵐", "あらし"],
+  ["風", "かぜ"],
+  ["雨", "あめ"],
+  ["空", "そら"],
+  ["街", "まち"],
+  ["足", "あし"],
+  ["目", "め"],
+  ["型", "かた"],
+  ["心", "こころ"],
+  ["涙", "なみだ"],
+  ["君", "きみ"],
+  ["僕", "ぼく"],
+  ["私", "わたし"],
+  ["俺", "おれ"],
+  ["夢", "ゆめ"],
+  ["光", "ひかり"],
+  ["闇", "やみ"],
+  ["声", "こえ"],
+  ["音", "おと"],
+  ["歌", "うた"],
+  ["花", "はな"],
+  ["海", "うみ"],
+  ["星", "ほし"],
+  ["月", "つき"],
+  ["雪", "ゆき"],
+  ["春", "はる"],
+  ["夏", "なつ"],
+  ["秋", "あき"],
+  ["冬", "ふゆ"],
+  ["今", "いま"],
+  ["時", "とき"],
+  ["人", "ひと"],
+  ["愛", "あい"],
+  ["恋", "こい"],
+  ["命", "いのち"],
+  ["死", "し"],
+  ["生", "い", true]
+].sort((a, b) => b[0].length - a[0].length);
+
+async function fetchKanjiReadingsBatch(kanjiChars = []) {
+  const missing = kanjiChars.filter((ch) => !Object.hasOwn(kanjiReadingsStore, ch));
+  if (!missing.length) return;
+
+  let dirty = false;
+  const BATCH_SIZE = 6;
+  for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+    const batch = missing.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (ch) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4000);
+        try {
+          const res = await fetch(`https://kanjiapi.dev/v1/kanji/${encodeURIComponent(ch)}`, {
+            headers: {
+              "User-Agent": "Resonance/1.1.1",
+              Accept: "application/json"
+            },
+            signal: ctrl.signal
+          });
+          if (!res.ok) return;
+          const j = await res.json();
+          if (j && typeof j === "object") {
+            kanjiReadingsStore[ch] = {
+              kun: Array.isArray(j.kun_readings) ? j.kun_readings : [],
+              on: Array.isArray(j.on_readings) ? j.on_readings : []
+            };
+            dirty = true;
+          }
+        } catch {
+          // Ignore transient failure for single kanji
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+  }
+  if (dirty) {
+    try {
+      writeJsonAtomic(KANJI_READINGS_PATH, kanjiReadingsStore);
+    } catch {}
+  }
+}
+
+function cleanReadingStem(reading, stripDot = true) {
+  let s = String(reading || "").replace(/^-+|-+$/g, "");
+  if (stripDot && s.includes(".")) {
+    s = s.split(".")[0];
+  }
+  return katakanaToHiragana(s).trim();
+}
+
+function pickKanjiReadingInContext(ch, prevChar, restStr) {
+  const entry = Object.hasOwn(kanjiReadingsStore, ch) ? kanjiReadingsStore[ch] : null;
+  if (!entry) return null;
+  const kuns = Array.isArray(entry.kun) ? entry.kun : [];
+  const ons = Array.isArray(entry.on) ? entry.on : [];
+
+  const nextChar = restStr[0] || "";
+  const prevIsKanji = Boolean(prevChar && KANJI_RE.test(prevChar));
+  const nextIsKanji = Boolean(nextChar && KANJI_RE.test(nextChar));
+  const nextIsHiragana = Boolean(nextChar && HIRAGANA_RE.test(nextChar));
+
+  // 1. Followed by Hiragana: match kun reading with okurigana first
+  if (nextIsHiragana && kuns.length) {
+    let bestFullStem = null;
+    let bestFullLen = 0;
+    let bestFirstCharStem = null;
+    for (const raw of kuns) {
+      const normalized = String(raw || "").replace(/^-+|-+$/g, "");
+      if (normalized.includes(".")) {
+        const [stem, okuri] = normalized.split(".");
+        if (stem && okuri) {
+          if (restStr.startsWith(okuri) && okuri.length > bestFullLen) {
+            bestFullLen = okuri.length;
+            bestFullStem = katakanaToHiragana(stem);
+          } else if (!bestFirstCharStem && restStr.startsWith(okuri[0])) {
+            bestFirstCharStem = katakanaToHiragana(stem);
+          }
+        }
+      }
+    }
+    if (bestFullStem) return bestFullStem;
+    if (bestFirstCharStem) return bestFirstCharStem;
+
+    for (const raw of kuns) {
+      const stem = cleanReadingStem(raw, true);
+      if (stem) return stem;
+    }
+  }
+
+  // 2. Adjacent to another Kanji (jukugo compound): prefer on reading
+  if ((prevIsKanji || nextIsKanji) && ons.length) {
+    for (const raw of ons) {
+      const stem = cleanReadingStem(raw, true);
+      if (stem) return stem;
+    }
+  }
+
+  // 3. Standalone Kanji: prefer kun reading, else on reading
+  for (const raw of kuns) {
+    const stem = cleanReadingStem(raw, true);
+    if (stem) return stem;
+  }
+  for (const raw of ons) {
+    const stem = cleanReadingStem(raw, true);
+    if (stem) return stem;
+  }
+  return null;
+}
+
+function applyJapaneseCompoundMap(line) {
+  let s = String(line || "");
+  for (const [word, reading, isStem] of JP_LYRIC_COMPOUND_MAP) {
+    if (!s.includes(word)) continue;
+    let idx = 0;
+    let nextStr = "";
+    while (idx < s.length) {
+      const pos = s.indexOf(word, idx);
+      if (pos < 0) {
+        nextStr += s.slice(idx);
+        break;
+      }
+      nextStr += s.slice(idx, pos);
+      const before = nextStr[nextStr.length - 1] || "";
+      const after = s[pos + word.length] || "";
+      const leadSpace = before && !/[\s"'「『（(]/.test(before) ? " " : "";
+      if (!isStem && (after === "は" || after === "へ" || after === "を")) {
+        const afterPart = s[pos + word.length + 1] || "";
+        const postPartSpace = afterPart && !/[\s,."')!?」』）]/.test(afterPart) ? " " : "";
+        nextStr += `${leadSpace}${reading} ${after}${postPartSpace}`;
+        idx = pos + word.length + 1;
+      } else {
+        const trailSpace =
+          after &&
+          !/[\s,."')!?」』）]/.test(after) &&
+          !(isStem && HIRAGANA_RE.test(after))
+            ? " "
+            : "";
+        nextStr += `${leadSpace}${reading}${trailSpace}`;
+        idx = pos + word.length;
+      }
+    }
+    s = nextStr;
+  }
+  // Expand remaining Kanji iteration marks (々)
+  s = s.replace(/([\u4E00-\u9FFF])々/g, "$1$1").replace(/々/g, "");
+  return s;
+}
+
+function convertKanjiLineToKana(line) {
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (KANJI_RE.test(ch)) {
+      const prev = i > 0 ? line[i - 1] : "";
+      const rest = line.slice(i + 1);
+      const reading = pickKanjiReadingInContext(ch, prev, rest);
+      if (reading) {
+        const prevIsKanji = Boolean(prev && KANJI_RE.test(prev));
+        const nextIsKanji = Boolean(rest[0] && KANJI_RE.test(rest[0]));
+        const nextIsHiragana = Boolean(rest[0] && HIRAGANA_RE.test(rest[0]));
+        if (!prevIsKanji && out.length > 0 && !/[\s"'(]$/.test(out)) {
+          out += " ";
+        }
+        out += reading;
+        if (!nextIsKanji && !nextIsHiragana && rest.length > 0 && !/^[\s,."')!?]/.test(rest[0])) {
+          out += " ";
+        }
+      } else {
+        out += ch;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function polishRomanizedLine(text) {
+  let s = String(text || "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s+\)/g, ")")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (s && /^[a-z]/.test(s)) {
+    s = s[0].toUpperCase() + s.slice(1);
+  }
+  return s;
+}
+
+async function fallbackRomanizeLines(linesByIdx, sl) {
+  const results = new Map();
+  const preparedJp = new Map();
+  const uniqueKanji = new Set();
+
+  // First pass: compound map for Japanese / CJK lines & collect remaining unique Kanji
+  for (const [idx, rawLine] of linesByIdx.entries()) {
+    const hasKanji = KANJI_RE.test(rawLine);
+    const hasKana = /[\u3040-\u30FF]/.test(rawLine);
+    if (hasKanji && (sl === "ja" || hasKana || sl === "auto")) {
+      const mapped = applyJapaneseCompoundMap(rawLine);
+      preparedJp.set(idx, mapped);
+      for (const ch of mapped) {
+        if (KANJI_RE.test(ch)) uniqueKanji.add(ch);
+      }
+    }
+  }
+
+  if (uniqueKanji.size > 0) {
+    await fetchKanjiReadingsBatch([...uniqueKanji]);
+  }
+
+  for (const [idx, rawLine] of linesByIdx.entries()) {
+    let s = preparedJp.has(idx) ? preparedJp.get(idx) : rawLine;
+    if (KANJI_RE.test(s) && (preparedJp.has(idx) || sl === "ja")) {
+      s = convertKanjiLineToKana(s);
+    }
+    if (/[\u3040-\u30FF]/.test(s)) {
+      s = kanaToHepburn(s);
+    }
+    if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(s)) {
+      s = romanizeHangul(s);
+    }
+    if (/[\u0370-\u03FF\u0400-\u052F]/.test(s)) {
+      s = romanizeCyrillicAndGreek(s);
+    }
+    results.set(idx, polishRomanizedLine(s));
+  }
+  return results;
 }
 
 export async function romanizeLyricsLines(lines = [], trackKey = "") {
@@ -832,80 +1472,100 @@ export async function romanizeLyricsLines(lines = [], trackKey = "") {
     return hit.lines;
   }
 
-  const out = new Array(input.length).fill("");
-  const targetIndices = [];
-  for (let i = 0; i < input.length; i++) {
-    if (NON_LATIN_SCRIPT_RE.test(input[i])) {
-      targetIndices.push(i);
-    }
+  if (romanizeInFlight.has(cacheId)) {
+    return romanizeInFlight.get(cacheId);
   }
-  if (!targetIndices.length) return out;
 
-  // Batch into safe chunks (~1000 chars, max 20 lines) to guarantee 1:1 line alignment
-  const chunks = [];
-  let cur = [];
-  let curLen = 0;
-  for (const idx of targetIndices) {
-    const clean = input[idx].replace(/[\r\n]+/g, " ").trim();
-    if (cur.length >= 20 || (cur.length > 0 && curLen + clean.length + 1 > 1000)) {
-      chunks.push(cur);
-      cur = [];
-      curLen = 0;
-    }
-    cur.push({ idx, text: clean });
-    curLen += clean.length + 1;
-  }
-  if (cur.length) chunks.push(cur);
-
-  let anyOnline = false;
-  for (const chunk of chunks) {
-    const joined = chunk.map(c => c.text).join("\n");
-    const romBlock = await fetchGoogleRomanizeChunk(joined);
-    if (romBlock) {
-      const split = romBlock.replace(/\r/g, "").split("\n");
-      if (split.length === chunk.length) {
-        anyOnline = true;
-        for (let i = 0; i < chunk.length; i++) {
-          const r = split[i].trim();
-          out[chunk[i].idx] = r && r !== chunk[i].text ? r : "";
-        }
-        continue;
+  const work = (async () => {
+    const out = new Array(input.length).fill("");
+    const targetIndices = [];
+    for (let i = 0; i < input.length; i++) {
+      if (NON_LATIN_SCRIPT_RE.test(input[i])) {
+        targetIndices.push(i);
       }
-      // If line count drifted slightly, retry in tiny sub-chunks of 5 lines
-      for (let s = 0; s < chunk.length; s += 5) {
-        const sub = chunk.slice(s, s + 5);
-        const subRom = await fetchGoogleRomanizeChunk(sub.map(c => c.text).join("\n"));
-        if (subRom) {
-          const subSplit = subRom.replace(/\r/g, "").split("\n");
-          if (subSplit.length === sub.length) {
-            anyOnline = true;
-            for (let j = 0; j < sub.length; j++) {
-              const r = subSplit[j].trim();
-              out[sub[j].idx] = r && r !== sub[j].text ? r : "";
-            }
-          } else {
-            for (const item of sub) {
-              const one = await fetchGoogleRomanizeChunk(item.text);
-              if (one) {
-                anyOnline = true;
-                const r = one.replace(/\s+/g, " ").trim();
-                out[item.idx] = r && r !== item.text ? r : "";
+    }
+    if (!targetIndices.length) return out;
+
+    const sl = detectRomanizeSourceLang(targetIndices.map(i => input[i]));
+
+    // Tier 1: Google Translate dt=rm with " || " delimiter (batches up to 22 lines / ~1300 chars)
+    if (Date.now() >= googleRomCooldownUntil) {
+      const chunks = [];
+      let cur = [];
+      let curLen = 0;
+      for (const idx of targetIndices) {
+        const clean = input[idx].replace(/[\r\n]+/g, " ").trim();
+        const escaped = clean.replace(/\|/g, "__PIPE__");
+        const addLen = escaped.length + (cur.length > 0 ? 4 : 0);
+        if (cur.length >= 22 || (cur.length > 0 && curLen + addLen > 1300)) {
+          chunks.push(cur);
+          cur = [];
+          curLen = 0;
+        }
+        cur.push({ idx, text: clean, escaped });
+        curLen += addLen;
+      }
+      if (cur.length) chunks.push(cur);
+
+      let abortedOnRateLimit = false;
+      for (const chunk of chunks) {
+        if (abortedOnRateLimit || Date.now() < googleRomCooldownUntil) break;
+        const joined = chunk.map(c => c.escaped).join(" || ");
+        const { text: romBlock, rateLimited } = await fetchGoogleRomanizeChunk(joined, sl);
+        if (rateLimited) {
+          abortedOnRateLimit = true;
+          break;
+        }
+        if (romBlock) {
+          const split = romBlock.replace(/\r?\n/g, " ").split(/\s*\|\|\s*/);
+          if (split.length === chunk.length) {
+            for (let i = 0; i < chunk.length; i++) {
+              const r = split[i].replace(/__PIPE__/g, "|").replace(/\s+/g, " ").trim();
+              if (r && r !== chunk[i].text) {
+                out[chunk[i].idx] = r;
               }
             }
           }
         }
       }
     }
-  }
 
-  if (anyOnline) {
-    if (romanizeCache.size > 200) {
-      const oldest = romanizeCache.keys().next().value;
-      if (oldest !== undefined) romanizeCache.delete(oldest);
+    // Tier 2: Zero-rate-limit structural + kanjiapi.dev fallback for any missing or incomplete lines
+    const remaining = new Map();
+    for (const idx of targetIndices) {
+      if (!out[idx] || NON_LATIN_SCRIPT_RE.test(out[idx])) {
+        const sourceText = out[idx] && NON_LATIN_SCRIPT_RE.test(out[idx]) ? out[idx] : input[idx];
+        remaining.set(idx, sourceText.replace(/[\r\n]+/g, " ").trim());
+      }
     }
-    romanizeCache.set(cacheId, { lines: out, expiresAt: Date.now() + ROMANIZE_TTL_MS });
+
+    if (remaining.size > 0) {
+      const fallbackMap = await fallbackRomanizeLines(remaining, sl);
+      for (const [idx, rom] of fallbackMap.entries()) {
+        if (rom && rom !== input[idx].trim()) {
+          out[idx] = rom;
+        }
+      }
+    }
+
+    // Only cache when EVERY target line is non-empty and completely free of non-Latin script
+    const allClean = targetIndices.every((idx) => Boolean(out[idx]) && !NON_LATIN_SCRIPT_RE.test(out[idx]));
+    if (allClean) {
+      if (romanizeCache.size > 200) {
+        const oldest = romanizeCache.keys().next().value;
+        if (oldest !== undefined) romanizeCache.delete(oldest);
+      }
+      romanizeCache.set(cacheId, { lines: out, expiresAt: Date.now() + ROMANIZE_TTL_MS });
+    }
+    return out;
+  })();
+
+  romanizeInFlight.set(cacheId, work);
+  try {
+    return await work;
+  } finally {
+    romanizeInFlight.delete(cacheId);
   }
-  return out;
 }
 
 // ── Liner Notes & Song Lore (MusicBrainz WS/2 + Validated Wikipedia REST) ──

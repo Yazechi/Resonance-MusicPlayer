@@ -110,6 +110,48 @@ function sendError(res, error, status = 500) {
 let serverQueue = [];
 let serverQueueIndex = -1;
 
+function extractTrackMatchKeys(item) {
+  const keys = new Set();
+  if (!item || typeof item !== "object") return keys;
+  const addNorm = (val) => {
+    if (typeof val !== "string") return;
+    const s = val.trim();
+    if (!s) return;
+    keys.add(s);
+    const ytMatch = s.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})(?:[&?#]|$)/);
+    if (ytMatch) keys.add(ytMatch[1]);
+  };
+  addNorm(item.id);
+  addNorm(item.videoId);
+  addNorm(item.url);
+  addNorm(item.webpageUrl);
+  return keys;
+}
+
+function tracksMatchForQueue(a, b) {
+  if (!a || !b) return false;
+  const keysA = extractTrackMatchKeys(a);
+  const keysB = extractTrackMatchKeys(b);
+  for (const k of keysA) {
+    if (keysB.has(k)) return true;
+  }
+  return false;
+}
+
+function reconcileServerQueueIndex(meta) {
+  if (!meta || !serverQueue.length) return serverQueueIndex;
+  if (serverQueueIndex >= 0 && serverQueueIndex < serverQueue.length) {
+    if (tracksMatchForQueue(serverQueue[serverQueueIndex], meta)) {
+      return serverQueueIndex;
+    }
+  }
+  const found = serverQueue.findIndex((item) => tracksMatchForQueue(item, meta));
+  if (found >= 0) {
+    serverQueueIndex = found;
+  }
+  return serverQueueIndex;
+}
+
 // Active playback session state for SponsorBlock, Crossfade, Sonic Fingerprint, & Integrations
 let activeTrackMeta = null;
 let activeTrackStartedAt = 0;
@@ -130,6 +172,8 @@ function broadcastSse(eventName, payload) {
     }
   }
 }
+
+integrations.setStatusListener((st) => broadcastSse("integrations-status", st));
 
 // ── Sleep Timer Engine ────────────────────────────────────────────────────
 let sleepTimer = {
@@ -281,7 +325,8 @@ playerEvents.on("track-started", async (data) => {
   crossfadeTriggeredForTrack = null;
   sonicSavedForTrack = null;
   lastRpcBpm = null;
-  broadcastSse("track-started", data);
+  reconcileServerQueueIndex(meta);
+  broadcastSse("track-started", { ...data, queueIndex: serverQueueIndex });
 
   const settings = getFeatureSettings();
 
@@ -515,6 +560,8 @@ app.get("/api/status", async (_req, res) => {
       ok: true,
       result: {
         ...status,
+        queueIndex: serverQueueIndex,
+        queueLength: serverQueue.length,
         sleepTimer: getSleepTimerState()
       }
     });
@@ -542,6 +589,7 @@ app.post("/api/play", async (req, res) => {
     const target = url || (id ? (isYtId(id) ? `https://www.youtube.com/watch?v=${id.trim()}` : id) : query);
     if (!target) return sendError(res, new Error("Provide url, id, or query"), 400);
     const result = await play(target);
+    reconcileServerQueueIndex(result?.meta);
     if (result.meta && recordPlay(result.meta)) {
       broadcastSse("insights-updated", { updatedAt: Date.now() });
     }
@@ -740,7 +788,7 @@ app.post("/api/prefetch", async (req, res) => {
 // ── Smart Lyrics Engine (5 Free Sources + YouTube Title Cleaner + Cache) ──
 
 const LYRICS_HEADERS = {
-  "User-Agent": "Resonance/1.0.0 (https://github.com/Yazechi/Resonance-MusicPlayer)",
+  "User-Agent": "Resonance/1.1.1 (https://github.com/Yazechi/Resonance-MusicPlayer)",
   "Accept": "application/json, text/plain, */*"
 };
 
@@ -1078,12 +1126,19 @@ app.get("/api/queue", (_req, res) => {
 
 app.post("/api/queue/sync", (req, res) => {
   try {
-    const { queue, queueIndex } = req.body || {};
+    const { queue } = req.body || {};
     if (!Array.isArray(queue)) return sendError(res, new Error("queue array is required"), 400);
     serverQueue = queue;
-    if (typeof queueIndex === "number" && Number.isFinite(queueIndex)) {
-      serverQueueIndex = Math.max(-1, Math.min(queue.length - 1, Math.round(queueIndex)));
+    const rawIdx = req.body?.queueIndex ?? req.body?.currentIndex;
+    if (rawIdx !== undefined && rawIdx !== null && Number.isFinite(Number(rawIdx))) {
+      serverQueueIndex = Math.max(-1, Math.min(queue.length - 1, Math.round(Number(rawIdx))));
+    } else if (serverQueueIndex >= queue.length) {
+      serverQueueIndex = queue.length - 1;
     }
+    if (serverQueueIndex < 0 && activeTrackMeta && serverQueue.length > 0) {
+      reconcileServerQueueIndex(activeTrackMeta);
+    }
+    broadcastSse("queue-updated", { queueIndex: serverQueueIndex, queueLength: serverQueue.length });
     res.json({ ok: true, queue: serverQueue, queueIndex: serverQueueIndex });
   } catch (err) {
     sendError(res, err);
@@ -1100,7 +1155,15 @@ app.post("/api/queue/reorder", (req, res) => {
     }
     const [item] = serverQueue.splice(f, 1);
     serverQueue.splice(t, 0, item);
-    res.json({ ok: true, queue: serverQueue });
+    if (serverQueueIndex === f) {
+      serverQueueIndex = t;
+    } else if (f < serverQueueIndex && t >= serverQueueIndex) {
+      serverQueueIndex--;
+    } else if (f > serverQueueIndex && t <= serverQueueIndex) {
+      serverQueueIndex++;
+    }
+    broadcastSse("queue-updated", { queueIndex: serverQueueIndex, queueLength: serverQueue.length });
+    res.json({ ok: true, queue: serverQueue, queueIndex: serverQueueIndex });
   } catch (err) {
     sendError(res, err);
   }
@@ -1520,6 +1583,7 @@ app.get("/api/link/info", async (_req, res) => {
       qrSvg,
       activeTrack: st?.meta || null,
       playbackStatus: st?.status || "idle",
+      queueIndex: serverQueueIndex,
       queueLength: serverQueue.length
     });
   } catch (err) {
@@ -1577,18 +1641,14 @@ app.post("/api/link/command", async (req, res) => {
       let result = null;
       let handledByServer = false;
       if (serverQueue.length > 0) {
-        if (action === "next") {
-          serverQueueIndex = serverQueueIndex >= 0
-            ? (serverQueueIndex + 1) % serverQueue.length
-            : 0;
-        } else {
-          serverQueueIndex = serverQueueIndex > 0
-            ? serverQueueIndex - 1
-            : serverQueue.length - 1;
-        }
-        const track = serverQueue[serverQueueIndex];
+        reconcileServerQueueIndex(activeTrackMeta);
+        const nextIdx = action === "next"
+          ? (serverQueueIndex >= 0 ? (serverQueueIndex + 1) % serverQueue.length : 0)
+          : (serverQueueIndex > 0 ? serverQueueIndex - 1 : serverQueue.length - 1);
+        const track = serverQueue[nextIdx];
         const target = track?.url || track?.id || track?.title;
         if (target) {
+          serverQueueIndex = nextIdx;
           handledByServer = true;
           result = await play(target).catch(() => null);
           if (result?.meta && recordPlay(result.meta)) {
@@ -1719,5 +1779,6 @@ app.get("*", (_req, res) => {
 
 app.listen(PORT, HOST, () => {
   const lan = getLanUrls(PORT)[0];
-  console.log(`Resonance v1.0.0 listening on http://localhost:${PORT}${lan ? ` (LAN: ${lan.url})` : ""}`);
+  console.log(`Resonance v1.1.1 listening on http://localhost:${PORT}${lan ? ` (LAN: ${lan.url})` : ""}`);
+  integrations.onSettingsUpdated();
 });

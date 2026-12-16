@@ -291,17 +291,17 @@ function buildAfArg(includeViz = true, safeFallback = false) {
       needsLimiter = true;
     }
 
-    // 4f. Lo-Fi Cassette (authentic tape bandlimit + wow/flutter + audible bit grit)
+    // 4f. Lo-Fi Cassette (authentic tape bandlimit + analog flutter + audible bit grit; NaN-safe)
     if (currentLofiCassette) {
       const g = Math.max(0.1, Math.min(1, currentLofiGrit / 100));
       const hpHz = Math.round(130 + g * 140);
       const lpHz = Math.round(5800 - g * 3000);
-      const bits = Math.max(5.5, 11.5 - g * 5.2).toFixed(1);
+      const bits = Math.round(Math.max(6, 12 - g * 5));
       const mix = (0.18 + g * 0.42).toFixed(2);
-      const vibD = (0.10 + g * 0.32).toFixed(2);
-      const vibF = (1.8 + g * 1.4).toFixed(2);
+      const tremD = (0.06 + g * 0.16).toFixed(2);
+      const vibF = (1.6 + g * 1.4).toFixed(2);
       filters.push(
-        `lavfi=[highpass=f=${hpHz},lowpass=f=${lpHz},equalizer=f=900:width_type=q:w=1.0:g=2.4,acrusher=bits=${bits}:mix=${mix}:mode=log:aa=0.5,vibrato=f=${vibF}:d=${vibD}]`
+        `lavfi=[aformat=sample_fmts=fltp:channel_layouts=stereo,highpass=f=${hpHz},lowpass=f=${lpHz},equalizer=f=900:width_type=q:w=1.0:g=2.4,acrusher=bits=${bits}:mix=${mix}:mode=lin:aa=0.5,tremolo=f=${vibF}:d=${tremD},aformat=sample_fmts=fltp:channel_layouts=stereo]`
       );
       needsLimiter = true;
     }

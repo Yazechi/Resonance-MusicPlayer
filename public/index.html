@@ -1704,6 +1704,8 @@
         justify-content: space-between;
         gap: 8px;
         flex-shrink: 0;
+        position: relative;
+        z-index: 15;
       }
 
       /* Hardware Toggle Switch */
@@ -3504,14 +3506,19 @@
         right: 0;
         min-width: 210px;
         padding: 5px;
-        background: var(--bg-surface);
+        background: var(--bg-elevated);
         border: 1px solid var(--border-strong);
         border-radius: var(--r-md);
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        box-shadow: var(--popover-shadow);
         display: none;
         flex-direction: column;
         gap: 2px;
         z-index: 120;
+      }
+
+      #plFlowDropdown .flow-menu {
+        left: 0;
+        right: auto;
       }
 
       .flow-dropdown.open .flow-menu {
@@ -3535,7 +3542,7 @@
       }
 
       .flow-opt:hover {
-        background: var(--bg-elevated);
+        background: var(--bg-elevated-hover);
       }
 
       .flow-opt.active {
@@ -3595,7 +3602,7 @@
       }
 
       .hw-select option {
-        background: var(--bg-surface);
+        background: var(--bg-elevated);
         color: var(--text-primary);
       }
 
@@ -3783,44 +3790,152 @@
       }
 
       /* Lyric Card Designer Modal */
+      #lyricCardModal.modal-backdrop {
+        align-items: center;
+        padding: 16px;
+      }
+
+      #lyricCardModal .modal-card {
+        width: min(960px, calc(100vw - 32px));
+        max-width: 960px;
+        max-height: calc(100vh - 32px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
       .card-modal-grid {
         display: grid;
-        grid-template-columns: minmax(0, 1.2fr) 295px;
-        gap: 16px;
-        padding: 16px;
-        max-height: calc(88vh - 54px);
-        overflow-y: auto;
+        grid-template-columns: minmax(0, 1.15fr) 340px;
+        gap: 20px;
+        padding: 16px 20px 20px;
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
       }
 
       .card-controls-col {
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 12px;
         min-width: 0;
-        max-height: 640px;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .card-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-md);
+        padding: 3px;
+        flex-shrink: 0;
+      }
+
+      .card-tab-btn {
+        height: 30px;
+        border-radius: var(--r-sm);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        white-space: nowrap;
+        transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+      }
+
+      .card-tab-btn:hover {
+        color: var(--text-primary);
+      }
+
+      .card-tab-btn.active {
+        background: var(--bg-elevated);
+        color: var(--text-primary);
+        box-shadow: var(--keycap-shadow);
+      }
+
+      .card-tab-pane {
+        display: none;
+        flex-direction: column;
+        gap: 14px;
         overflow-y: auto;
+        min-height: 0;
+        flex: 1;
         padding-right: 4px;
       }
 
+      .card-tab-pane.active {
+        display: flex;
+      }
+
+      .card-section {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .card-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .card-section-label {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        color: var(--text-muted);
+      }
+
+      .card-count-pill {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--accent-primary);
+        background: var(--accent-soft);
+        border: 1px solid rgba(255, 79, 23, 0.35);
+        border-radius: 999px;
+        padding: 2px 8px;
+        line-height: 1.3;
+      }
+
       .card-lines-picker {
-        max-height: 155px;
+        min-height: 220px;
+        max-height: 310px;
+        flex-shrink: 0;
         overflow-y: auto;
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding: 6px;
+        gap: 5px;
+        padding: 8px;
         background: var(--bg-inset);
         border: 1px solid var(--border-subtle);
-        border-radius: var(--r-sm);
+        border-radius: var(--r-md);
       }
 
       .card-line-opt {
-        padding: 5px 8px;
-        border-radius: 3px;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: var(--r-sm);
         text-align: left;
-        font-size: 11.5px;
+        font-size: 12px;
+        line-height: 1.4;
         color: var(--text-secondary);
         border: 1px solid transparent;
+        background: transparent;
+        flex-shrink: 0;
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
       }
 
       .card-line-opt:hover {
@@ -3834,46 +3949,209 @@
         color: var(--text-primary);
       }
 
+      .card-line-idx {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        color: var(--text-muted);
+        min-width: 22px;
+        padding-top: 1px;
+        flex-shrink: 0;
+        text-align: right;
+      }
+
+      .card-line-opt.picked .card-line-idx {
+        color: var(--accent-primary);
+        font-weight: 600;
+      }
+
+      .card-line-txt {
+        flex: 1;
+        min-width: 0;
+        word-break: break-word;
+      }
+
+      .card-ratio-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .card-theme-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .card-font-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .card-ratio-grid .eq-chip,
+      .card-theme-grid .eq-chip,
+      .card-font-grid .eq-chip {
+        width: 100%;
+        justify-content: center;
+        height: 30px;
+        font-size: 11px;
+      }
+
+      .card-bg-box {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 10px 12px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-md);
+      }
+
+      .card-slider-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 12px;
+      }
+
+      .card-slider-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        min-width: 0;
+      }
+
+      .card-slider-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        color: var(--text-muted);
+      }
+
+      .card-slider-cell .hw-slider {
+        width: 100%;
+        min-width: 0;
+      }
+
+      .card-typo-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        padding: 8px 10px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-md);
+      }
+
       .card-swatch-row {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         flex-wrap: wrap;
+        padding: 8px 10px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-md);
       }
 
       .card-swatch {
-        width: 22px;
-        height: 22px;
+        width: 24px;
+        height: 24px;
         border-radius: 50%;
         border: 2px solid transparent;
         cursor: pointer;
         padding: 0;
+        flex-shrink: 0;
+        transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+      }
+
+      .card-swatch:hover {
+        transform: scale(1.08);
       }
 
       .card-swatch.active {
         border-color: var(--text-primary);
-        transform: scale(1.12);
+        box-shadow: 0 0 0 2px var(--bg-inset), 0 0 0 3.5px var(--accent-primary);
+        transform: scale(1.08);
       }
 
       .card-toggle-grid {
         display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 6px;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 10px;
+      }
+
+      .card-switch-card {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-sm);
+        cursor: pointer;
+        min-width: 0;
+        transition: border-color 140ms ease;
+      }
+
+      .card-switch-card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .card-switch-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .card-switch-title {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-primary);
+      }
+
+      .card-switch-sub {
+        font-family: var(--font-mono);
+        font-size: 9.5px;
+        color: var(--text-muted);
+      }
+
+      .card-preview-col {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        min-width: 0;
+        background: var(--bg-inset);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--r-md);
+        padding: 14px;
       }
 
       #lyricCardPreview {
         width: 100%;
-        max-height: 460px;
+        max-height: min(450px, calc(100vh - 230px));
         object-fit: contain;
-        border-radius: var(--r-md);
+        border-radius: var(--r-sm);
         border: 1px solid var(--border-strong);
         background: #0D0E10;
         display: block;
       }
 
-      @media (max-width: 780px) {
+      @media (max-width: 820px) {
         .card-modal-grid {
           grid-template-columns: 1fr;
+          overflow-y: auto;
+        }
+
+        .card-controls-col,
+        .card-tab-pane {
+          overflow: visible;
         }
       }
 
@@ -4080,7 +4358,7 @@
               </div>
               <span class="brand-name">RESONANCE</span>
               <span id="connLed" class="hw-led" title="Connection Status"></span>
-              <span class="ver-badge">v1.1</span>
+              <span class="ver-badge">v1.1.1</span>
             </div>
             <button id="themeToggleBtn" class="keycap-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Light or Dark Theme">
               <i class="ph ph-sun"></i>
@@ -5273,12 +5551,22 @@
 
         <div id="settingsTab-integrations" class="studio-tab-pane" style="padding:16px;gap:12px;">
           <div class="hw-panel-card" style="gap:10px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <div>
-                <div style="font-weight:600;font-size:13px;">Discord Rich Presence</div>
-                <div id="discordRpcStatusText" class="mono" style="font-size:10px;color:var(--text-muted);">LOCAL IPC PIPE · ZERO DEPENDENCIES</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:7px;">
+                  <span style="font-weight:600;font-size:13px;">Discord Rich Presence</span>
+                  <span id="discordStatusBadge" class="ver-badge">CHECKING</span>
+                </div>
+                <div id="discordRpcStatusText" class="mono" style="font-size:10px;color:var(--text-muted);margin-top:2px;">LOCAL IPC PIPE · ZERO DEPENDENCIES</div>
               </div>
               <button id="intDiscordToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+            </div>
+            <form id="discordClientIdForm" style="display:flex;gap:6px;">
+              <input id="discordClientIdInput" type="text" inputmode="numeric" class="hw-input mono" placeholder="Paste Discord Application ID (17-20 digits)..." autocomplete="off" spellcheck="false" />
+              <button type="submit" class="keycap-btn primary">Save</button>
+            </form>
+            <div style="font-size:11px;color:var(--text-secondary);line-height:1.45;">
+              Create a free app at <a href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary);text-decoration:underline;">discord.com/developers/applications &rarr;</a> and copy its Application ID.
             </div>
           </div>
 
@@ -5360,8 +5648,8 @@
          SHAREABLE LYRIC CARD DESIGNER MODAL (#lyricCardModal)
     ================================================================ -->
     <div id="lyricCardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Shareable Lyric Card Designer">
-      <div class="modal-card" style="max-width:860px;">
-        <div class="cmd-input-row" style="justify-content:space-between;">
+      <div class="modal-card">
+        <div class="cmd-input-row" style="justify-content:space-between;flex-shrink:0;">
           <div style="display:flex;align-items:center;gap:8px;">
             <i class="ph ph-image" style="color:var(--accent-primary);font-size:17px;"></i>
             <span style="font-family:var(--font-display);font-weight:700;font-size:14px;">Studio Lyric Card Designer</span>
@@ -5370,125 +5658,185 @@
         </div>
         <div class="card-modal-grid">
           <div class="card-controls-col">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <span class="mono" style="font-size:10px;color:var(--text-muted);letter-spacing:0.08em;">SELECT UP TO 6 LYRIC LINES</span>
-              <span id="cardPickedCount" class="mono" style="font-size:10.5px;color:var(--accent-primary);">0 / 6</span>
-            </div>
-            <div id="cardLinesPicker" class="card-lines-picker"></div>
-
-            <div class="studio-param-row">
-              <div class="studio-param-top">
-                <span>CUSTOM QUOTE TEXT (OPTIONAL OVERRIDE)</span>
-                <button id="cardClearCustomTextBtn" type="button" class="link-arrow" style="font-size:10px;">Clear</button>
-              </div>
-              <textarea id="cardCustomText" class="hw-input" rows="2" style="height:auto;padding:6px 8px;resize:vertical;font-size:12px;" placeholder="Leave empty to use selected lines, or edit/type custom lyrics..."></textarea>
+            <div class="card-tabs" role="tablist" aria-label="Lyric Card Sections">
+              <button type="button" class="card-tab-btn active" data-card-tab="content" role="tab" aria-selected="true"><i class="ph ph-quotes"></i> Content</button>
+              <button type="button" class="card-tab-btn" data-card-tab="style" role="tab" aria-selected="false"><i class="ph ph-palette"></i> Style</button>
+              <button type="button" class="card-tab-btn" data-card-tab="elements" role="tab" aria-selected="false"><i class="ph ph-sliders"></i> Elements</button>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:5px;">
-              <span class="mono" style="font-size:10px;color:var(--text-muted);">ASPECT RATIO</span>
-              <div class="chip-row" id="cardRatioChips">
-                <button type="button" class="eq-chip active" data-card-ratio="4:5">4:5 Portrait</button>
-                <button type="button" class="eq-chip" data-card-ratio="1:1">1:1 Square</button>
-                <button type="button" class="eq-chip" data-card-ratio="9:16">9:16 Story</button>
+            <!-- Content Tab -->
+            <div id="cardTab-content" class="card-tab-pane active">
+              <div class="card-section">
+                <div class="card-section-head">
+                  <span class="card-section-label">SELECT UP TO 6 LYRIC LINES</span>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="cardPickedCount" class="card-count-pill">0 / 6</span>
+                    <button id="cardClearPickedBtn" type="button" class="link-arrow" style="font-size:10.5px;">Clear</button>
+                  </div>
+                </div>
+                <div id="cardLinesPicker" class="card-lines-picker"></div>
+              </div>
+
+              <div class="card-section">
+                <div class="card-section-head">
+                  <span class="card-section-label">CUSTOM QUOTE TEXT (OPTIONAL OVERRIDE)</span>
+                  <button id="cardClearCustomTextBtn" type="button" class="link-arrow" style="font-size:10.5px;">Clear</button>
+                </div>
+                <textarea id="cardCustomText" class="hw-input" rows="3" style="width:100%;flex:none;height:auto;min-height:68px;padding:8px 10px;line-height:1.45;resize:vertical;font-size:12px;" placeholder="Leave empty to use selected lines, or edit/type custom lyrics..."></textarea>
+              </div>
+
+              <div class="card-section">
+                <div class="card-section-head">
+                  <span class="card-section-label">CUSTOM FOOTER NOTE / SIGNATURE</span>
+                </div>
+                <input id="cardCustomNoteInput" class="hw-input" style="width:100%;flex:none;height:34px;padding:0 10px;font-size:12px;" placeholder="e.g. Late night listening · @yourhandle" maxlength="48" />
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:5px;">
-              <span class="mono" style="font-size:10px;color:var(--text-muted);">CARD THEME &amp; BACKGROUND</span>
-              <div class="chip-row" id="cardThemeChips">
-                <button type="button" class="eq-chip active" data-card-theme="obsidian">Obsidian</button>
-                <button type="button" class="eq-chip" data-card-theme="signal">Signal</button>
-                <button type="button" class="eq-chip" data-card-theme="archival">Archival</button>
-                <button type="button" class="eq-chip" data-card-theme="midnight">Midnight</button>
-                <button type="button" class="eq-chip" data-card-theme="emerald">Emerald</button>
-                <button type="button" class="eq-chip" data-card-theme="rose">Rose Noir</button>
-                <button type="button" class="eq-chip" data-card-theme="artblur">Art Blur</button>
-                <button type="button" class="eq-chip" data-card-theme="artgrad">Vinyl Grad</button>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
-                <label class="keycap-btn" style="height:24px;font-size:10.5px;cursor:pointer;">
-                  <i class="ph ph-upload-simple"></i> Custom BG Image
-                  <input id="cardBgUploadInput" type="file" accept="image/*" style="display:none;" />
-                </label>
-                <button id="cardClearBgBtn" type="button" class="keycap-btn" style="height:24px;font-size:10px;display:none;">Clear BG</button>
-                <div style="display:flex;align-items:center;gap:5px;flex:1;margin-left:4px;">
-                  <span class="mono" style="font-size:9.5px;color:var(--text-muted);">BLUR</span>
-                  <input id="cardBlurSlider" class="hw-slider" type="range" min="0" max="40" step="2" value="18" style="flex:1;" aria-label="Background Blur" />
-                  <span class="mono" style="font-size:9.5px;color:var(--text-muted);">DIM</span>
-                  <input id="cardDimSlider" class="hw-slider" type="range" min="15" max="85" step="5" value="55" style="flex:1;" aria-label="Background Dim" />
+            <!-- Style Tab -->
+            <div id="cardTab-style" class="card-tab-pane">
+              <div class="card-section">
+                <span class="card-section-label">ASPECT RATIO</span>
+                <div class="card-ratio-grid" id="cardRatioChips">
+                  <button type="button" class="eq-chip active" data-card-ratio="4:5">4:5 Portrait</button>
+                  <button type="button" class="eq-chip" data-card-ratio="1:1">1:1 Square</button>
+                  <button type="button" class="eq-chip" data-card-ratio="9:16">9:16 Story</button>
                 </div>
               </div>
-            </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-              <div style="display:flex;flex-direction:column;gap:5px;">
-                <span class="mono" style="font-size:10px;color:var(--text-muted);">ACCENT COLOR</span>
+              <div class="card-section">
+                <span class="card-section-label">CARD THEME &amp; BACKGROUND</span>
+                <div class="card-theme-grid" id="cardThemeChips">
+                  <button type="button" class="eq-chip active" data-card-theme="obsidian">Obsidian</button>
+                  <button type="button" class="eq-chip" data-card-theme="signal">Signal</button>
+                  <button type="button" class="eq-chip" data-card-theme="archival">Archival</button>
+                  <button type="button" class="eq-chip" data-card-theme="midnight">Midnight</button>
+                  <button type="button" class="eq-chip" data-card-theme="emerald">Emerald</button>
+                  <button type="button" class="eq-chip" data-card-theme="rose">Rose Noir</button>
+                  <button type="button" class="eq-chip" data-card-theme="artblur">Art Blur</button>
+                  <button type="button" class="eq-chip" data-card-theme="artgrad">Vinyl Grad</button>
+                </div>
+              </div>
+
+              <div class="card-section">
+                <span class="card-section-label">CUSTOM BACKGROUND IMAGE</span>
+                <div class="card-bg-box">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <label class="keycap-btn" style="height:28px;padding:0 10px;font-size:11px;cursor:pointer;">
+                      <i class="ph ph-upload-simple"></i> Upload Custom BG
+                      <input id="cardBgUploadInput" type="file" accept="image/*" style="display:none;" />
+                    </label>
+                    <button id="cardClearBgBtn" type="button" class="keycap-btn btn-danger" style="height:28px;padding:0 10px;font-size:11px;display:none;">
+                      <i class="ph ph-trash"></i> Clear BG
+                    </button>
+                  </div>
+                  <div class="card-slider-grid">
+                    <div class="card-slider-cell">
+                      <div class="card-slider-head">
+                        <span>BLUR</span>
+                        <span id="cardBlurVal" style="color:var(--text-primary);">18px</span>
+                      </div>
+                      <input id="cardBlurSlider" class="hw-slider" type="range" min="0" max="40" step="2" value="18" aria-label="Background Blur" />
+                    </div>
+                    <div class="card-slider-cell">
+                      <div class="card-slider-head">
+                        <span>DIM</span>
+                        <span id="cardDimVal" style="color:var(--text-primary);">55%</span>
+                      </div>
+                      <input id="cardDimSlider" class="hw-slider" type="range" min="15" max="85" step="5" value="55" aria-label="Background Dim" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card-section">
+                <span class="card-section-label">ACCENT COLOR</span>
                 <div class="card-swatch-row" id="cardAccentSwatches">
                   <button type="button" class="card-swatch active" data-card-accent="" style="background:linear-gradient(135deg,#FF4F17,#F59E0B);" title="Theme Auto"></button>
-                  <button type="button" class="card-swatch" data-card-accent="#FF4F17" style="background:#FF4F17;"></button>
-                  <button type="button" class="card-swatch" data-card-accent="#06B6D4" style="background:#06B6D4;"></button>
-                  <button type="button" class="card-swatch" data-card-accent="#10B981" style="background:#10B981;"></button>
-                  <button type="button" class="card-swatch" data-card-accent="#A855F7" style="background:#A855F7;"></button>
-                  <button type="button" class="card-swatch" data-card-accent="#F43F5E" style="background:#F43F5E;"></button>
-                  <input id="cardAccentPicker" type="color" value="#FF4F17" style="width:24px;height:24px;border:1px solid var(--border-subtle);border-radius:4px;background:transparent;cursor:pointer;" title="Custom Accent Color" />
+                  <button type="button" class="card-swatch" data-card-accent="#FF4F17" style="background:#FF4F17;" title="Signal Orange"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#06B6D4" style="background:#06B6D4;" title="Studio Cyan"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#10B981" style="background:#10B981;" title="Emerald"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#A855F7" style="background:#A855F7;" title="Ultraviolet"></button>
+                  <button type="button" class="card-swatch" data-card-accent="#F43F5E" style="background:#F43F5E;" title="Rose"></button>
+                  <input id="cardAccentPicker" type="color" value="#FF4F17" style="width:26px;height:26px;border:1px solid var(--border-strong);border-radius:var(--r-sm);background:transparent;cursor:pointer;margin-left:auto;" title="Custom Accent Color" />
                 </div>
               </div>
-              <div style="display:flex;flex-direction:column;gap:5px;">
-                <span class="mono" style="font-size:10px;color:var(--text-muted);">TYPOGRAPHY &amp; ALIGN</span>
-                <div class="chip-row" id="cardFontChips">
+
+              <div class="card-section">
+                <span class="card-section-label">TYPOGRAPHY &amp; ALIGNMENT</span>
+                <div class="card-font-grid" id="cardFontChips">
                   <button type="button" class="eq-chip active" data-card-font="display">Display</button>
                   <button type="button" class="eq-chip" data-card-font="serif">Serif</button>
                   <button type="button" class="eq-chip" data-card-font="mono">Mono</button>
                   <button type="button" class="eq-chip" data-card-font="sans">Clean</button>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <div class="chip-row" id="cardAlignChips">
+                <div class="card-typo-row">
+                  <div class="chip-row" id="cardAlignChips" style="flex-shrink:0;">
                     <button type="button" class="eq-chip active" data-card-align="left" title="Align Left"><i class="ph ph-text-align-left"></i></button>
                     <button type="button" class="eq-chip" data-card-align="center" title="Align Center"><i class="ph ph-text-align-center"></i></button>
                     <button type="button" class="eq-chip" data-card-align="right" title="Align Right"><i class="ph ph-text-align-right"></i></button>
                   </div>
-                  <input id="cardFontSizeSlider" class="hw-slider" type="range" min="34" max="68" step="2" value="48" style="flex:1;" aria-label="Lyric Font Size" />
-                  <span id="cardFontSizeVal" class="mono" style="font-size:9.5px;color:var(--text-muted);min-width:26px;">48px</span>
+                  <input id="cardFontSizeSlider" class="hw-slider" type="range" min="34" max="68" step="2" value="48" style="min-width:0;flex:1;" aria-label="Lyric Font Size" />
+                  <span id="cardFontSizeVal" class="mono" style="font-size:10.5px;color:var(--text-primary);min-width:34px;text-align:right;flex-shrink:0;">48px</span>
                 </div>
               </div>
             </div>
 
-            <div class="card-toggle-grid">
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardIncludeRomToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
-                <span>Romanization</span>
-              </label>
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardShowArtToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
-                <span>Album Artwork</span>
-              </label>
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardShowBpmToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
-                <span>BPM / Badge</span>
-              </label>
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardShowBrandToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
-                <span>Studio Footer</span>
-              </label>
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardShowGridToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
-                <span>Chassis Frame</span>
-              </label>
-              <label class="hw-switch-label" style="font-size:11px;">
-                <button id="cardShowQuoteToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
-                <span>Quote Accent</span>
-              </label>
-            </div>
-
-            <div class="studio-param-row">
-              <span class="mono" style="font-size:9.5px;color:var(--text-muted);">CUSTOM FOOTER NOTE / SIGNATURE</span>
-              <input id="cardCustomNoteInput" class="hw-input" style="height:26px;font-size:11.5px;" placeholder="e.g. Late night listening · @yourhandle" maxlength="48" />
+            <!-- Elements Tab -->
+            <div id="cardTab-elements" class="card-tab-pane">
+              <div class="card-section">
+                <span class="card-section-label">CARD LAYOUT ELEMENTS</span>
+                <div class="card-toggle-grid">
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">Romanization</span>
+                      <span class="card-switch-sub">Subtitle phonetic lines</span>
+                    </span>
+                    <button id="cardIncludeRomToggle" type="button" class="hw-switch" role="switch" aria-checked="false"></button>
+                  </label>
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">Album Artwork</span>
+                      <span class="card-switch-sub">Track cover thumbnail</span>
+                    </span>
+                    <button id="cardShowArtToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                  </label>
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">BPM / Badge</span>
+                      <span class="card-switch-sub">Now spinning readout</span>
+                    </span>
+                    <button id="cardShowBpmToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                  </label>
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">Studio Footer</span>
+                      <span class="card-switch-sub">Resonance hardware mark</span>
+                    </span>
+                    <button id="cardShowBrandToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                  </label>
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">Chassis Frame</span>
+                      <span class="card-switch-sub">Hardware border &amp; grid</span>
+                    </span>
+                    <button id="cardShowGridToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                  </label>
+                  <label class="card-switch-card">
+                    <span class="card-switch-meta">
+                      <span class="card-switch-title">Quote Accent</span>
+                      <span class="card-switch-sub">Signal bar or quotation</span>
+                    </span>
+                    <button id="cardShowQuoteToggle" type="button" class="hw-switch on" role="switch" aria-checked="true"></button>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:8px;align-items:center;">
+          <div class="card-preview-col">
             <canvas id="lyricCardPreview" width="1080" height="1350"></canvas>
-            <span id="cardDimBadge" class="mono" style="font-size:10px;color:var(--text-muted);">1080 &times; 1350 · STUDIO HARDWARE PRINT</span>
+            <span id="cardDimBadge" class="mono" style="font-size:10px;color:var(--text-muted);text-align:center;">1080 &times; 1350 · STUDIO HARDWARE PRINT</span>
             <div style="display:flex;gap:8px;width:100%;">
               <button id="copyLyricCardBtn" type="button" class="keycap-btn" style="flex:1;height:34px;font-size:12px;">
                 <i class="ph ph-copy"></i> Copy PNG
@@ -5649,11 +5997,17 @@
             vaultDiggerShuffle: true,
             perTrackAudioMemory: true,
             listenBrainzToken: "",
-            discordRpcEnabled: true
+            discordRpcEnabled: true,
+            discordClientId: ""
           },
           integrationsStatus: {
             discordRpcEnabled: true,
             discordConnected: false,
+            discordStatus: "disabled",
+            discordClientId: "",
+            discordClientIdSet: false,
+            discordUser: null,
+            discordError: null,
             listenBrainzConfigured: false
           },
           sponsorSegments: [],
@@ -5670,6 +6024,7 @@
           lyricsRomEnabled: lsGet("rq_lyrics_rom", false),
           lyricsRomLines: [],
           lyricsRomTrackKey: "",
+          lyricsRomPendingKey: null,
           highlightsReelActive: false,
           highlightsReelRemaining: 0,
           highlightsReelTimer: null,
@@ -6135,6 +6490,7 @@
             const idx = state.queue.findIndex((q) => trackKey(q) === trackKey(track));
             if (idx >= 0) {
               state.queueIndex = idx;
+              syncQueueToServer();
             } else {
               state.queue.splice(state.queueIndex + 1, 0, track);
               state.queueIndex = state.queueIndex + 1;
@@ -6298,7 +6654,10 @@
           // Fix queueIndex drift if currentTrack is in queue but index is stale
           if (curKey && (state.queueIndex < 0 || trackKey(state.queue[state.queueIndex]) !== curKey)) {
             const foundIdx = state.queue.findIndex((t) => trackKey(t) === curKey);
-            if (foundIdx >= 0) state.queueIndex = foundIdx;
+            if (foundIdx >= 0) {
+              state.queueIndex = foundIdx;
+              syncQueueToServer();
+            }
           }
 
           let nextIdx = -1;
@@ -6360,10 +6719,12 @@
 
           if (nextIdx >= 0 && nextIdx < state.queue.length) {
             state.queueIndex = nextIdx;
+            syncQueueToServer();
             return playTrack(state.queue[nextIdx], { keepQueuePos: true });
           }
           if (state.repeatMode === "queue") {
             state.queueIndex = 0;
+            syncQueueToServer();
             return playTrack(state.queue[0], { keepQueuePos: true });
           }
           if (state.autoplayRadio) {
@@ -6422,8 +6783,14 @@
             return seekTo(0);
           }
           if (!state.queue.length) return;
+          const curKey = trackKey(state.currentTrack);
+          if (curKey && (state.queueIndex < 0 || trackKey(state.queue[state.queueIndex]) !== curKey)) {
+            const foundIdx = state.queue.findIndex((t) => trackKey(t) === curKey);
+            if (foundIdx >= 0) state.queueIndex = foundIdx;
+          }
           const prevIdx = state.queueIndex > 0 ? state.queueIndex - 1 : (state.repeatMode === "queue" ? state.queue.length - 1 : 0);
           state.queueIndex = prevIdx;
+          syncQueueToServer();
           return playTrack(state.queue[prevIdx], { keepQueuePos: true });
         }
 
@@ -7192,8 +7559,34 @@
             if (Array.isArray(data.queue)) {
               state.queue = data.queue.map(normalizeTrack).filter(Boolean);
             }
+            if (typeof data.queueIndex === "number" && Number.isFinite(data.queueIndex)) {
+              state.queueIndex = Math.max(-1, Math.min(state.queue.length - 1, Math.round(data.queueIndex)));
+            }
           } catch {}
           renderQueue();
+        }
+
+        function reconcileClientQueueIndex(track, serverIdx) {
+          if (!state.queue.length) return false;
+          const prevIdx = state.queueIndex;
+          const tKey = track ? trackKey(track) : "";
+          if (typeof serverIdx === "number" && Number.isFinite(serverIdx)) {
+            const idx = Math.round(serverIdx);
+            if (idx >= 0 && idx < state.queue.length) {
+              if (!tKey || trackKey(state.queue[idx]) === tKey) {
+                state.queueIndex = idx;
+                return state.queueIndex !== prevIdx;
+              }
+            }
+          }
+          if (tKey) {
+            const found = state.queue.findIndex((q) => trackKey(q) === tKey);
+            if (found >= 0) {
+              state.queueIndex = found;
+              return state.queueIndex !== prevIdx;
+            }
+          }
+          return false;
         }
 
         function syncQueueToServer() {
@@ -7282,6 +7675,7 @@
             el.addEventListener("click", () => {
               const i = Number(el.dataset.qPlay);
               state.queueIndex = i;
+              syncQueueToServer();
               playTrack(state.queue[i], { keepQueuePos: true });
             });
           });
@@ -7472,12 +7866,15 @@
           const lines = state.lyricsLines || [];
           if (!key || !lines.length) return;
           if (state.lyricsRomTrackKey === key && state.lyricsRomLines.length === lines.length) return;
+          if (state.lyricsRomPendingKey === key) return;
           const texts = lines.map((l) => l.text || "");
-          if (!texts.some((t) => /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7A3]/.test(t))) {
+          const nonLatinRe = /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7A3]/;
+          if (!texts.some((t) => nonLatinRe.test(t))) {
             state.lyricsRomTrackKey = key;
             state.lyricsRomLines = new Array(lines.length).fill("");
             return;
           }
+          state.lyricsRomPendingKey = key;
           try {
             const res = await api("/api/lyrics/romanize", {
               method: "POST",
@@ -7485,14 +7882,19 @@
             });
             if (state.lyricsTrackKey !== key) return;
             if (Array.isArray(res.lines) && res.lines.length === lines.length) {
-              state.lyricsRomTrackKey = key;
+              const hasRomanized = res.lines.some((rom, idx) => Boolean(rom && String(rom).trim()) && nonLatinRe.test(texts[idx] || ""));
               state.lyricsRomLines = res.lines;
+              if (hasRomanized) {
+                state.lyricsRomTrackKey = key;
+              }
               renderLyrics();
               if ($("lyricCardModal")?.classList.contains("open")) {
                 renderLyricCardCanvas();
               }
             }
-          } catch {}
+          } catch {} finally {
+            if (state.lyricsRomPendingKey === key) state.lyricsRomPendingKey = null;
+          }
         }
 
         function getRomanizedLineAt(idx, rawText) {
@@ -9183,9 +9585,45 @@
                 const resolvedDur = Number(d.durationSeconds ?? d.meta?.durationSeconds ?? state.duration ?? 0);
                 state.duration = Number.isFinite(resolvedDur) ? resolvedDur : 0;
                 state.lastTickMs = performance.now();
+                reconcileClientQueueIndex(state.currentTrack, d.queueIndex);
                 updateNowPlayingUI(false);
                 updateMediaSession();
+                renderQueue();
+                highlightPlayingRows();
                 onTrackChangedSideEffects(state.currentTrack);
+              }
+            } catch {}
+          });
+
+          es.addEventListener("queue-updated", (ev) => {
+            try {
+              const d = JSON.parse(ev.data || "{}");
+              if (typeof d.queueLength === "number" && d.queueLength !== state.queue.length) {
+                loadQueue();
+                return;
+              }
+              if (typeof d.queueIndex === "number" && Number.isFinite(d.queueIndex)) {
+                const idx = Math.round(d.queueIndex);
+                if (idx >= -1 && idx < state.queue.length && idx !== state.queueIndex) {
+                  state.queueIndex = idx;
+                  renderQueue();
+                }
+              }
+            } catch {}
+          });
+
+          es.addEventListener("integrations-status", (ev) => {
+            try {
+              const d = JSON.parse(ev.data || "{}");
+              if (d && typeof d === "object") {
+                state.integrationsStatus = Object.assign({}, state.integrationsStatus, d);
+                if (typeof d.discordRpcEnabled === "boolean") {
+                  state.featureSettings.discordRpcEnabled = d.discordRpcEnabled;
+                }
+                if (typeof d.discordClientId === "string") {
+                  state.featureSettings.discordClientId = d.discordClientId;
+                }
+                syncFeatureSettingsUI();
               }
             } catch {}
           });
@@ -9345,11 +9783,23 @@
             if (data.notModified || !data.result) return;
             const r = data.result;
 
+            let trackChanged = false;
             if (r.meta && state.status !== "loading") {
               const incoming = normalizeTrack(r.meta);
               if (!state.currentTrack || trackKey(incoming) !== trackKey(state.currentTrack)) {
                 state.currentTrack = incoming;
                 onTrackChangedSideEffects(incoming);
+                trackChanged = true;
+              }
+            }
+            if (state.status !== "loading") {
+              const serverIdxDiffers = typeof r.queueIndex === "number" && Number.isFinite(r.queueIndex) && Math.round(r.queueIndex) !== state.queueIndex;
+              const idxChanged = (trackChanged || serverIdxDiffers)
+                ? reconcileClientQueueIndex(state.currentTrack, r.queueIndex)
+                : false;
+              if (trackChanged || idxChanged) {
+                renderQueue();
+                highlightPlayingRows();
               }
             }
             if (state.status !== "loading" && r.status) {
@@ -10439,7 +10889,7 @@
         function openAudioStudioOnTab(tabName) {
           const pop = $("audioStudioPopover");
           pop.classList.add("open");
-          document.querySelectorAll(".studio-tab-btn").forEach((b) => {
+          document.querySelectorAll("#audioStudioPopover .studio-tab-btn").forEach((b) => {
             b.classList.toggle("active", b.dataset.studioTab === tabName);
           });
           document.querySelectorAll("#audioStudioPopover .studio-tab-pane").forEach((p) => {
@@ -10632,7 +11082,9 @@
           if ($("cardFontSizeSlider")) $("cardFontSizeSlider").value = state.cardFontSize;
           if ($("cardFontSizeVal")) $("cardFontSizeVal").textContent = `${state.cardFontSize}px`;
           if ($("cardBlurSlider")) $("cardBlurSlider").value = state.cardBgBlur;
+          if ($("cardBlurVal")) $("cardBlurVal").textContent = `${state.cardBgBlur}px`;
           if ($("cardDimSlider")) $("cardDimSlider").value = state.cardBgDim;
+          if ($("cardDimVal")) $("cardDimVal").textContent = `${state.cardBgDim}%`;
           if ($("cardClearBgBtn")) $("cardClearBgBtn").style.display = state.cardBgImage ? "inline-flex" : "none";
           const spec = CARD_RATIOS[state.cardRatio] || CARD_RATIOS["4:5"];
           if ($("cardDimBadge")) $("cardDimBadge").textContent = spec.label;
@@ -10653,7 +11105,8 @@
             }
             picker.innerHTML = lines.map((l, idx) => `
               <button type="button" class="card-line-opt ${state.cardPickedIndices.includes(idx) ? "picked" : ""}" data-card-line="${idx}">
-                ${escHtml(l.text)}
+                <span class="card-line-idx">${String(idx + 1).padStart(2, "0")}</span>
+                <span class="card-line-txt">${escHtml(l.text)}</span>
               </button>
             `).join("");
             picker.querySelectorAll("[data-card-line]").forEach((btn) => {
@@ -11651,13 +12104,48 @@
           document.querySelectorAll("#crossfadeChips [data-crossfade]").forEach((b) => {
             b.classList.toggle("active", Number(b.dataset.crossfade) === Number(s.crossfadeSec || 0));
           });
-          if ($("discordRpcStatusText")) {
-            $("discordRpcStatusText").textContent = !s.discordRpcEnabled
-              ? "DISABLED"
-              : intg.discordConnected
-                ? "CONNECTED TO DISCORD IPC"
-                : "ENABLED · WAITING FOR DISCORD DESKTOP";
-            $("discordRpcStatusText").style.color = intg.discordConnected ? "var(--accent-signal)" : "var(--text-muted)";
+          const discordBadge = $("discordStatusBadge");
+          const discordText = $("discordRpcStatusText");
+          if (discordBadge || discordText) {
+            let badgeLabel = "WAITING";
+            let badgeColor = "var(--text-secondary)";
+            let statusMsg = "ENABLED · WAITING FOR DISCORD DESKTOP";
+            let textColor = "var(--text-muted)";
+
+            if (!s.discordRpcEnabled) {
+              badgeLabel = "OFF";
+              badgeColor = "var(--text-muted)";
+              statusMsg = "DISABLED";
+              textColor = "var(--text-muted)";
+            } else if (intg.discordConnected) {
+              badgeLabel = "LIVE";
+              badgeColor = "var(--accent-signal)";
+              statusMsg = `CONNECTED TO DISCORD${intg.discordUser ? " · " + intg.discordUser : ""}`;
+              textColor = "var(--accent-signal)";
+            } else if (intg.discordStatus === "missing_client_id" || !intg.discordClientIdSet) {
+              badgeLabel = "SETUP";
+              badgeColor = "var(--accent-amber)";
+              statusMsg = "NEEDS DISCORD APPLICATION ID — PASTE ID BELOW";
+              textColor = "var(--accent-amber)";
+            } else if (intg.discordStatus === "invalid_client_id") {
+              badgeLabel = "ERROR";
+              badgeColor = "var(--danger)";
+              statusMsg = "INVALID APPLICATION ID (4000) — CHECK ID";
+              textColor = "var(--danger)";
+            }
+
+            if (discordBadge) {
+              discordBadge.textContent = badgeLabel;
+              discordBadge.style.color = badgeColor;
+            }
+            if (discordText) {
+              discordText.textContent = statusMsg;
+              discordText.style.color = textColor;
+            }
+          }
+          const discordInp = $("discordClientIdInput");
+          if (discordInp && document.activeElement !== discordInp) {
+            discordInp.value = s.discordClientId || intg.discordClientId || "";
           }
           if ($("lbStatusBadge")) {
             $("lbStatusBadge").textContent = intg.listenBrainzConfigured ? "ACTIVE" : "NOT SET";
@@ -11667,7 +12155,7 @@
 
         function bindProFeaturesEvents() {
           // Audio Studio Tabs (DSP Studio | Atmosphere)
-          document.querySelectorAll(".studio-tab-btn").forEach((btn) => {
+          document.querySelectorAll("#audioStudioPopover .studio-tab-btn").forEach((btn) => {
             btn.addEventListener("click", () => openAudioStudioOnTab(btn.dataset.studioTab));
           });
           $("stageAtmosBtn")?.addEventListener("click", (e) => {
@@ -11885,6 +12373,20 @@
           $("intDiscordToggle")?.addEventListener("click", () => {
             saveFeatureSettings({ discordRpcEnabled: !state.featureSettings.discordRpcEnabled }, "Updated Discord Rich Presence");
           });
+          $("discordClientIdForm")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const inp = $("discordClientIdInput");
+            const val = (inp?.value || "").trim();
+            if (val && !/^\d{17,20}$/.test(val)) {
+              triggerShake(inp);
+              toast("Invalid Discord Application ID — must be 17–20 digits", "err");
+              return;
+            }
+            await saveFeatureSettings(
+              { discordClientId: val },
+              val ? "Discord Application ID saved" : "Discord Application ID cleared"
+            );
+          });
           $("intSbToggle")?.addEventListener("click", () => {
             saveFeatureSettings({ sponsorBlockEnabled: !state.featureSettings.sponsorBlockEnabled }, "Updated SponsorBlock");
           });
@@ -12046,6 +12548,26 @@
           $("closeLyricCardBtn")?.addEventListener("click", () => $("lyricCardModal").classList.remove("open"));
           $("lyricCardModal")?.addEventListener("click", (e) => { if (e.target === $("lyricCardModal")) $("lyricCardModal").classList.remove("open"); });
 
+          document.querySelectorAll("#lyricCardModal .card-tab-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const tab = btn.dataset.cardTab;
+              document.querySelectorAll("#lyricCardModal .card-tab-btn").forEach((b) => {
+                const on = b.dataset.cardTab === tab;
+                b.classList.toggle("active", on);
+                b.setAttribute("aria-selected", String(on));
+              });
+              document.querySelectorAll("#lyricCardModal .card-tab-pane").forEach((p) => {
+                p.classList.toggle("active", p.id === `cardTab-${tab}`);
+              });
+            });
+          });
+          $("cardClearPickedBtn")?.addEventListener("click", () => {
+            state.cardPickedIndices = [];
+            $("cardLinesPicker")?.querySelectorAll("[data-card-line]").forEach((b) => b.classList.remove("picked"));
+            if ($("cardPickedCount")) $("cardPickedCount").textContent = "0 / 6";
+            renderLyricCardCanvas();
+          });
+
           document.querySelectorAll("#cardRatioChips [data-card-ratio]").forEach((btn) => {
             btn.addEventListener("click", () => {
               state.cardRatio = btn.dataset.cardRatio;
@@ -12094,10 +12616,12 @@
           });
           $("cardBlurSlider")?.addEventListener("input", (e) => {
             state.cardBgBlur = Number(e.target.value);
+            if ($("cardBlurVal")) $("cardBlurVal").textContent = `${state.cardBgBlur}px`;
             renderLyricCardCanvas();
           });
           $("cardDimSlider")?.addEventListener("input", (e) => {
             state.cardBgDim = Number(e.target.value);
+            if ($("cardDimVal")) $("cardDimVal").textContent = `${state.cardBgDim}%`;
             renderLyricCardCanvas();
           });
           $("cardCustomText")?.addEventListener("input", (e) => {

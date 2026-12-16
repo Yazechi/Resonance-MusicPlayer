@@ -17,8 +17,21 @@ class DiscordRpcClient {
     this.backoffMs = 5000;
     this.reconnectTimer = null;
     this.lastActivity = null;
+    this.lastTrackKey = "";
+    this.lastContextPushAt = 0;
     this.recvBuf = Buffer.alloc(0);
     this.shuttingDown = false;
+    this.status = "disabled"; // "disabled" | "missing_client_id" | "waiting" | "connecting" | "connected" | "invalid_client_id" | "error"
+    this.lastError = "";
+    this.userTag = null;
+    this.activeClientId = "";
+    this.statusListener = null;
+  }
+
+  emitStatus() {
+    try {
+      this.statusListener?.(getIntegrationsStatus());
+    } catch {}
   }
 
   getPipePath(index) {
@@ -91,9 +104,30 @@ class DiscordRpcClient {
   async connect() {
     if (this.shuttingDown || this.connected || this.connecting) return;
     const settings = getFeatureSettings();
-    if (!settings.discordRpcEnabled) return;
+    if (!settings.discordRpcEnabled) {
+      this.status = "disabled";
+      this.lastError = "";
+      this.userTag = null;
+      this.activeClientId = "";
+      this.emitStatus();
+      return;
+    }
+
+    const clientId = String(settings.discordClientId || "").trim();
+    if (!/^\d{17,20}$/.test(clientId)) {
+      this.status = "missing_client_id";
+      this.lastError = "Enter a valid Discord Application ID in Settings";
+      this.userTag = null;
+      this.activeClientId = "";
+      this.emitStatus();
+      return;
+    }
 
     this.connecting = true;
+    this.activeClientId = clientId;
+    this.status = "connecting";
+    this.lastError = "";
+    this.emitStatus();
     try {
       let sock = null;
       for (let i = 0; i < 10; i++) {
@@ -101,7 +135,10 @@ class DiscordRpcClient {
         if (sock) break;
       }
       if (!sock) {
-        this.connecting = false;
+        this.status = "waiting";
+        this.lastError = "";
+        this.userTag = null;
+        this.emitStatus();
         this.scheduleReconnect();
         return;
       }
@@ -110,7 +147,6 @@ class DiscordRpcClient {
       this.connected = true;
       this.ready = false;
       this.recvBuf = Buffer.alloc(0);
-      this.backoffMs = 5000;
 
       sock.on("data", (chunk) => this.handleData(chunk));
       sock.on("error", () => {});
@@ -119,11 +155,20 @@ class DiscordRpcClient {
           this.socket = null;
           this.connected = false;
           this.ready = false;
-          if (!this.shuttingDown) this.scheduleReconnect();
+          this.userTag = null;
+          if (
+            !this.shuttingDown &&
+            this.status !== "invalid_client_id" &&
+            this.status !== "disabled" &&
+            this.status !== "missing_client_id"
+          ) {
+            this.status = "waiting";
+            this.emitStatus();
+            this.scheduleReconnect();
+          }
         }
       });
 
-      const clientId = settings.discordClientId || "1300000000000000000";
       this.sendFrame(0, { v: 1, client_id: clientId });
     } finally {
       this.connecting = false;
@@ -137,6 +182,9 @@ class DiscordRpcClient {
       const len = this.recvBuf.readUInt32LE(4);
       if (len > 1024 * 1024) {
         this.disconnect();
+        this.status = "error";
+        this.lastError = "Oversized Discord IPC frame";
+        this.emitStatus();
         return;
       }
       if (this.recvBuf.length < 8 + len) break;
@@ -147,13 +195,37 @@ class DiscordRpcClient {
       try { msg = JSON.parse(bodyStr); } catch {}
       if (op === 1 && msg?.evt === "READY") {
         this.ready = true;
+        this.backoffMs = 5000;
+        this.status = "connected";
+        this.lastError = "";
+        this.userTag = msg?.data?.user?.global_name || msg?.data?.user?.username || null;
+        this.emitStatus();
         if (this.lastActivity) {
           this.pushActivity(this.lastActivity);
         }
+      } else if (op === 1 && msg?.evt === "ERROR") {
+        const errMsg = msg?.data?.message || "Discord RPC error";
+        console.warn(`[Discord RPC] Error: ${errMsg}`);
+        this.lastError = errMsg;
+        this.emitStatus();
       } else if (op === 2) {
         // CLOSE frame from Discord
+        const code = msg?.code;
+        const message = msg?.message || "Connection closed";
+        console.warn(`[Discord RPC] Closed (${code}): ${message}`);
         this.disconnect();
+        this.userTag = null;
+        if (code === 4000) {
+          this.status = "invalid_client_id";
+          this.lastError = "Invalid Discord Application ID (4000)";
+          this.emitStatus();
+          return;
+        }
+        this.status = "waiting";
+        this.lastError = message;
+        this.emitStatus();
         this.scheduleReconnect();
+        return;
       } else if (op === 3) {
         // PING -> PONG
         this.sendFrame(4, msg || {});
@@ -163,12 +235,10 @@ class DiscordRpcClient {
 
   pushActivity(activity) {
     if (!this.connected || !this.ready) return;
+    const args = activity ? { pid: process.pid, activity } : { pid: process.pid };
     this.sendFrame(1, {
       cmd: "SET_ACTIVITY",
-      args: {
-        pid: process.pid,
-        activity
-      },
+      args,
       nonce: crypto.randomUUID()
     });
   }
@@ -184,12 +254,17 @@ class DiscordRpcClient {
       return;
     }
 
-    const title = String(meta.title).slice(0, 128);
-    const artist = String(meta.uploader || "Resonance Studio").slice(0, 100);
+    let title = String(meta.title).trim();
+    if (title.length < 2) title = `${title || "Track"} — Resonance`;
+    title = title.slice(0, 128);
+
+    const artist = String(meta.uploader || "Resonance Studio").trim().slice(0, 100) || "Resonance Studio";
     const stateParts = [artist];
     if (vibeText) stateParts.push(vibeText);
     if (bpm && Number.isFinite(bpm)) stateParts.push(`${Math.round(bpm)} BPM`);
-    const stateStr = stateParts.join(" · ").slice(0, 128);
+    let stateStr = stateParts.join(" · ").trim();
+    if (stateStr.length < 2) stateStr = `${stateStr || "Listening"} — Resonance`;
+    stateStr = stateStr.slice(0, 128);
 
     const nowSec = Math.floor(Date.now() / 1000);
     const startTs = Math.max(0, nowSec - Math.floor(Math.max(0, Number(positionSec) || 0)));
@@ -202,16 +277,21 @@ class DiscordRpcClient {
       type: 2, // Listening
       details: title,
       state: stateStr,
-      timestamps,
-      assets: {
-        large_image: meta.thumbnail || "resonance",
-        large_text: "Resonance Studio"
-      }
+      timestamps
     };
+    if (typeof meta.thumbnail === "string" && /^https?:\/\//i.test(meta.thumbnail) && meta.thumbnail.length <= 256) {
+      activity.assets = {
+        large_image: meta.thumbnail,
+        large_text: "Resonance Studio"
+      };
+    }
 
+    this.lastTrackKey = String(meta.id || meta.url || meta.title || "");
     this.lastActivity = activity;
     if (!this.connected) {
-      this.connect();
+      if (this.status !== "invalid_client_id" && this.status !== "missing_client_id") {
+        this.connect();
+      }
     } else if (this.ready) {
       this.pushActivity(activity);
     }
@@ -270,7 +350,7 @@ async function submitListenBrainz(listenType, meta, listenedAt = null) {
     additional_info: {
       media_player: "Resonance",
       submission_client: "Resonance",
-      submission_client_version: "1.1.0"
+      submission_client_version: "1.1.1"
     }
   };
   if (Number.isFinite(meta.durationSeconds) && meta.durationSeconds > 0) {
@@ -293,7 +373,7 @@ async function submitListenBrainz(listenType, meta, listenedAt = null) {
       headers: {
         "Content-Type": "application/json",
         Authorization: `Token ${token}`,
-        "User-Agent": "Resonance/1.1.0"
+        "User-Agent": "Resonance/1.1.1"
       },
       body: JSON.stringify({
         listen_type: listenType,
@@ -366,8 +446,13 @@ function formatActiveVibe(audioStatus = {}) {
   return parts.join(" · ");
 }
 
+export function setStatusListener(fn) {
+  discordRpc.statusListener = typeof fn === "function" ? fn : null;
+}
+
 export function onTrackStarted({ meta, audioStatus = {}, bpm = null, positionSec = 0 } = {}) {
   startLbWatcher(meta);
+  discordRpc.lastContextPushAt = Date.now();
   discordRpc.setTrackActivity({
     meta,
     vibeText: formatActiveVibe(audioStatus),
@@ -389,6 +474,7 @@ export function onTrackResumed({ meta, audioStatus = {}, bpm = null, positionSec
     lbCurrent.paused = false;
     lbCurrent.lastTickAt = Date.now();
   }
+  discordRpc.lastContextPushAt = Date.now();
   discordRpc.setTrackActivity({
     meta,
     vibeText: formatActiveVibe(audioStatus),
@@ -400,11 +486,18 @@ export function onTrackResumed({ meta, audioStatus = {}, bpm = null, positionSec
 export function onTrackStopped() {
   stopLbTimer();
   lbCurrent = null;
+  discordRpc.lastTrackKey = "";
   discordRpc.clearActivity();
 }
 
 export function onAudioContextUpdated({ meta, audioStatus = {}, bpm = null, positionSec = 0, playing = false } = {}) {
   if (!playing || !meta) return;
+  const trackKey = String(meta.id || meta.url || meta.title || "");
+  const now = Date.now();
+  if (trackKey === discordRpc.lastTrackKey && now - discordRpc.lastContextPushAt < 2000) {
+    return;
+  }
+  discordRpc.lastContextPushAt = now;
   discordRpc.setTrackActivity({
     meta,
     vibeText: formatActiveVibe(audioStatus),
@@ -418,16 +511,46 @@ export function onSettingsUpdated() {
   if (!settings.discordRpcEnabled) {
     discordRpc.clearActivity();
     discordRpc.disconnect();
-  } else {
-    discordRpc.connect();
+    discordRpc.status = "disabled";
+    discordRpc.lastError = "";
+    discordRpc.userTag = null;
+    discordRpc.activeClientId = "";
+    discordRpc.emitStatus();
+    return;
   }
+  const nextClientId = String(settings.discordClientId || "").trim();
+  const needsReset =
+    discordRpc.activeClientId !== nextClientId ||
+    discordRpc.status === "invalid_client_id" ||
+    discordRpc.status === "missing_client_id" ||
+    discordRpc.status === "disabled";
+  if (needsReset) {
+    discordRpc.disconnect();
+    discordRpc.backoffMs = 5000;
+  }
+  discordRpc.connect();
 }
 
 export function getIntegrationsStatus() {
   const settings = getFeatureSettings();
+  const clientId = String(settings.discordClientId || "").trim();
+  const validClientId = /^\d{17,20}$/.test(clientId);
+  let effectiveStatus = discordRpc.status;
+  if (!settings.discordRpcEnabled) {
+    effectiveStatus = "disabled";
+  } else if (!validClientId) {
+    effectiveStatus = "missing_client_id";
+  } else if (effectiveStatus === "disabled") {
+    effectiveStatus = "waiting";
+  }
   return {
     discordRpcEnabled: settings.discordRpcEnabled,
     discordConnected: Boolean(discordRpc.connected && discordRpc.ready),
+    discordStatus: effectiveStatus,
+    discordError: discordRpc.lastError,
+    discordUser: discordRpc.userTag,
+    discordClientIdSet: validClientId,
+    discordClientId: clientId,
     listenBrainzConfigured: Boolean((settings.listenBrainzToken || "").trim())
   };
 }
