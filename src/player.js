@@ -6,6 +6,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RealFftAnalyzer } from "./fft.js";
+import { getAutoEqProfile, resolveLocalFilePath, getLocalFileMeta } from "./features.js";
 
 // ── Player event emitter — server.js subscribes for SSE push ──────────────
 export const playerEvents = new EventEmitter();
@@ -129,7 +130,7 @@ function resolveBinary(candidates) {
   return null;
 }
 
-const YT_CMD = resolveBinary(YT_CANDIDATES);
+export const YT_CMD = resolveBinary(YT_CANDIDATES);
 const MPV_CMD = resolveBinary(MPV_CANDIDATES);
 console.log(`[startup] yt-dlp: ${YT_CMD}`);
 console.log(`[startup] mpv: ${MPV_CMD}`);
@@ -158,6 +159,7 @@ let cachedTelemetry = null;
 
 // Audio Studio persistent state
 let currentVolume = 70;
+let currentFadeGain = 1.0; // internal crossfade multiplier (0..1), never mutates currentVolume
 let currentMuted = false;
 let currentSpeed = 1.0;
 let currentPitchCorrection = true;
@@ -171,6 +173,11 @@ let currentLoudnorm = false;
 let currentEq = "";
 let currentEqBands = [0, 0, 0, 0, 0];
 let currentEqPreset = "flat";
+let currentAutoEqProfile = "off";
+let currentCrossfeed = false;
+let currentVocalReduction = false;
+let currentLofiCassette = false;
+let currentOrbit8d = false;
 let abLoop = { a: null, b: null };
 
 // Guards against stale plays, silent failures, and non-EOF end-file events
@@ -194,8 +201,13 @@ let requestId = 0;
 const VIZ_AF =
   "@viz:lavfi=[aformat=channel_layouts=stereo,astats=metadata=1:reset=1:length=0.03:measure_perchannel=RMS_level+Peak_level:measure_overall=RMS_level+Peak_level,aspectralstats=win_size=1024:measure=centroid+spread+flux+rolloff+flatness+slope]";
 
-function buildAfArg(includeViz = true) {
+function getEffectiveVolume() {
+  return Math.max(0, Math.min(100, Math.round(currentVolume * currentFadeGain)));
+}
+
+function buildAfArg(includeViz = true, safeFallback = false) {
   const filters = [];
+  let needsLimiter = false;
 
   // 1. Dynamic loudness normalization
   if (currentLoudnorm) {
@@ -224,9 +236,48 @@ function buildAfArg(includeViz = true) {
     const inGain = (1 - wet * 0.22).toFixed(2);
     const outGain = (0.88 + wet * 0.10).toFixed(2);
     filters.push(`lavfi=[aecho=${inGain}:${outGain}:${d1}|${d2}|${d3}:${k1}|${k2}|${k3}]`);
+    needsLimiter = true;
   }
 
-  // 4. Equalizer (5-band parametric OR legacy raw filter string)
+  // 4. Pro Studio DSP Rack FX (skipped only if safeFallback is triggered after mpv rejects an exotic filter)
+  if (!safeFallback) {
+    if (currentVocalReduction) {
+      filters.push("lavfi=[stereotools=mlev=0.04:slev=1.15]");
+      needsLimiter = true;
+    }
+    if (currentLofiCassette) {
+      filters.push("lavfi=[highpass=f=200,lowpass=f=4800,acrusher=bits=11:mode=log:aa=1,vibrato=f=1.6:d=0.06]");
+      needsLimiter = true;
+    }
+    if (currentOrbit8d) {
+      filters.push("lavfi=[apulsator=mode=sine:hz=0.14:amount=0.85:offset_l=0:offset_r=0.5]");
+    }
+    if (currentCrossfeed) {
+      filters.push("lavfi=[crossfeed]");
+    }
+
+    // 5. AutoEQ Headphone Calibration (preamp + parametric peaking filters)
+    if (currentAutoEqProfile && currentAutoEqProfile !== "off") {
+      const prof = getAutoEqProfile(currentAutoEqProfile);
+      if (prof && Array.isArray(prof.filters) && prof.filters.length > 0) {
+        const autoParts = [];
+        if (typeof prof.preampDb === "number" && prof.preampDb !== 0) {
+          autoParts.push(`volume=${prof.preampDb}dB`);
+        }
+        for (const flt of prof.filters) {
+          if (flt && Number.isFinite(flt.f) && Number.isFinite(flt.q) && Number.isFinite(flt.g) && flt.g !== 0) {
+            autoParts.push(`equalizer=f=${flt.f}:width_type=q:w=${flt.q}:g=${flt.g}`);
+          }
+        }
+        if (autoParts.length > 0) {
+          filters.push(`lavfi=[${autoParts.join(",")}]`);
+          needsLimiter = true;
+        }
+      }
+    }
+  }
+
+  // 6. Equalizer (5-band parametric OR legacy raw filter string)
   const activeBands = [];
   for (let i = 0; i < EQ_FREQS.length; i++) {
     const gain = Number(currentEqBands[i]) || 0;
@@ -236,15 +287,38 @@ function buildAfArg(includeViz = true) {
   }
   if (activeBands.length > 0) {
     filters.push(`lavfi=[${activeBands.join(",")}]`);
+    needsLimiter = true;
   } else if (typeof currentEq === "string" && currentEq.trim()) {
     filters.push(currentEq.trim());
   }
 
-  // 5. ALWAYS append VIZ_AF last so live audio-frame telemetry stays active
+  // 7. Safety soft-limiter when AutoEQ or heavy FX are active
+  if (needsLimiter && !safeFallback) {
+    filters.push("lavfi=[alimiter=limit=0.95]");
+  }
+
+  // 8. ALWAYS append VIZ_AF last so live audio-frame telemetry stays active
   if (includeViz) {
     filters.push(VIZ_AF);
   }
   return filters.join(",");
+}
+
+async function applyAfChainSafely() {
+  if (!playerProcess || playerProcess.killed) return true;
+  const fullChain = buildAfArg(true, false);
+  const res = await sendMpv({ command: ["set_property", "af", fullChain] }, true).catch(() => null);
+  if (!res || !res.error || res.error === "success") return true;
+
+  console.warn("[mpv] Full AF chain rejected, retrying without VIZ_AF:", res.error);
+  const noVizRes = await sendMpv({ command: ["set_property", "af", buildAfArg(false, false)] }, true).catch(() => null);
+  if (!noVizRes || !noVizRes.error || noVizRes.error === "success") return true;
+
+  console.warn("[mpv] Exotic FX filter rejected, falling back to safe AF chain:", noVizRes.error);
+  await sendMpv({ command: ["set_property", "af", buildAfArg(true, true)] }, true).catch(() =>
+    sendMpv({ command: ["set_property", "af", buildAfArg(false, true)] }).catch(() => {})
+  );
+  return false;
 }
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -471,11 +545,19 @@ function resetMpvClock() {
   lastClockSyncAt = 0;
 }
 
-function getEstimatedMpvPos() {
+export function getEstimatedMpvPos() {
   if (!mpvClock.valid) return null;
   if (state !== "playing" || mpvClock.buffering) return mpvClock.pos;
   const elapsed = Math.max(0, (performance.now() - mpvClock.at) / 1000);
   return mpvClock.pos + elapsed * (currentSpeed || 1);
+}
+
+export function getRunningSonicFeatures() {
+  return fftAnalyzer.getRunningFeatureSummary();
+}
+
+export function getCurrentBpm() {
+  return fftAnalyzer.estimatedBpm;
 }
 
 async function syncMpvClockNow() {
@@ -986,7 +1068,7 @@ function spawnWarmMpv() {
     "--demuxer-max-bytes=32MiB",
     "--audio-stream-silence=no",
     `--ytdl-format=${AUDIO_FORMAT_SEL}`,
-    `--volume=${currentVolume}`,
+    `--volume=${getEffectiveVolume()}`,
     `--mute=${currentMuted ? "yes" : "no"}`,
     `--speed=${currentSpeed}`,
     `--audio-pitch-correction=${currentPitchCorrection ? "yes" : "no"}`,
@@ -1098,13 +1180,24 @@ function consumePrefetch(target) {
 }
 
 export async function play(input) {
-  assertDeps();
-  const target = normalizeTarget(input);
+  if (!MPV_CMD) throw new Error("mpv not found. Ensure it is on PATH or installed via winget.");
+  const rawInput = typeof input === "string" ? input.trim() : "";
+  if (!rawInput) throw new Error("Invalid input");
+
+  // Hybrid Local Audio & Offline YouTube Cache check BEFORE yt-dlp resolution
+  const localFilePath = resolveLocalFilePath(rawInput);
+  const isLocalPlayback = Boolean(localFilePath);
+
+  if (!isLocalPlayback) {
+    assertDeps();
+  }
+
+  const target = isLocalPlayback ? localFilePath : normalizeTarget(rawInput);
   if (!target) throw new Error("Invalid input");
 
   const requestTimestamp = Date.now();
   if (lastPlayRequest.target === target && requestTimestamp - lastPlayRequest.time < 1000 && state !== "idle") {
-    return { status: state, url: target, backend: "mpv+yt-dlp", meta: lastMeta };
+    return { status: state, url: target, backend: isLocalPlayback ? "mpv+local" : "mpv+yt-dlp", meta: lastMeta };
   }
   lastPlayRequest = { target, time: requestTimestamp };
 
@@ -1132,59 +1225,79 @@ export async function play(input) {
   let meta = null;
   let cachedStreamUrl = null;
   let httpHeaders = null;
-  try {
-    const prefetched = consumePrefetch(target);
-    if (prefetched && prefetched.streamUrl) {
-      meta = prefetched.meta;
-      cachedStreamUrl = prefetched.streamUrl;
-      httpHeaders = prefetched.httpHeaders || null;
-    } else {
-      // Single-pass yt-dlp resolution (faster + exact matching headers!)
-      const bundle = await resolveTrackBundle(target);
-      meta = bundle.meta;
-      cachedStreamUrl = bundle.streamUrl;
-      httpHeaders = bundle.httpHeaders;
+
+  if (isLocalPlayback) {
+    // Extract track ID for metadata lookup (local:<hash> or 11-char YT ID)
+    let lookupId = rawInput;
+    const ytMatch = rawInput.match(/(?:youtube\.com\/watch\?[^#]*v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    if (ytMatch) lookupId = ytMatch[1];
+    const storedMeta = getLocalFileMeta(lookupId);
+    const baseName = path.basename(localFilePath, path.extname(localFilePath));
+    meta = storedMeta ? { ...storedMeta } : {
+      id: YT_ID_RE.test(lookupId) ? lookupId : `local:${path.basename(localFilePath)}`,
+      title: baseName,
+      uploader: "Local File",
+      duration: null,
+      durationSeconds: null,
+      thumbnail: YT_ID_RE.test(lookupId) ? `https://i.ytimg.com/vi/${lookupId}/hqdefault.jpg` : null,
+      source: YT_ID_RE.test(lookupId) ? "offline" : "local"
+    };
+    meta.offline = true;
+    cachedStreamUrl = localFilePath;
+    httpHeaders = null;
+    console.log(`[play] local/offline file ready -> ${meta.title} (${localFilePath})`);
+  } else {
+    try {
+      const prefetched = consumePrefetch(target);
+      if (prefetched && prefetched.streamUrl) {
+        meta = prefetched.meta;
+        cachedStreamUrl = prefetched.streamUrl;
+        httpHeaders = prefetched.httpHeaders || null;
+      } else {
+        // Single-pass yt-dlp resolution (faster + exact matching headers!)
+        const bundle = await resolveTrackBundle(target);
+        meta = bundle.meta;
+        cachedStreamUrl = bundle.streamUrl;
+        httpHeaders = bundle.httpHeaders;
+      }
+    } catch (e) {
+      console.warn("[play] resolution failed, falling back to ytdl_hook:", e.message);
     }
-  } catch (e) {
-    console.warn("[play] resolution failed, falling back to ytdl_hook:", e.message);
   }
 
   if (currentRequest.cancelled || myRequestId !== playRequestId) {
     switchingTrackGuard = false;
-    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+    return { status: "cancelled", url: null, backend: isLocalPlayback ? "mpv+local" : "mpv+yt-dlp", meta: null };
   }
 
-  const webpageFallback = meta?.webpageUrl || target;
+  const webpageFallback = isLocalPlayback ? localFilePath : (meta?.webpageUrl || target);
   const playUrl = cachedStreamUrl || webpageFallback;
-  currentFallbackUrl = webpageFallback;
-  usedFallback = playUrl === webpageFallback;
-  if (cachedStreamUrl) console.log(`[play] direct stream ready -> ${meta?.title || target}`);
+  currentFallbackUrl = isLocalPlayback ? null : webpageFallback;
+  usedFallback = !isLocalPlayback && playUrl === webpageFallback;
+  if (!isLocalPlayback && cachedStreamUrl) console.log(`[play] direct stream ready -> ${meta?.title || target}`);
 
   await ensureMpvRunning();
 
   if (currentRequest.cancelled || myRequestId !== playRequestId) {
     switchingTrackGuard = false;
-    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+    return { status: "cancelled", url: null, backend: isLocalPlayback ? "mpv+local" : "mpv+yt-dlp", meta: null };
   }
 
   switchingTrackGuard = true;
   manualStopGuard = false;
   mpvFileLoaded = false;
   abLoop = { a: null, b: null };
+  currentFadeGain = 1.0;
 
   try {
     const ua = (httpHeaders && (httpHeaders["User-Agent"] || httpHeaders["user-agent"])) || "";
     const ref = (httpHeaders && (httpHeaders["Referer"] || httpHeaders["referer"])) || "";
     await sendMpv({ command: ["set_property", "user-agent", ua] }).catch(() => {});
     await sendMpv({ command: ["set_property", "referrer", ref] }).catch(() => {});
+    await sendMpv({ command: ["set_property", "volume", getEffectiveVolume()] }).catch(() => {});
     await sendMpv({ command: ["set_property", "ab-loop-a", "no"] }).catch(() => {});
     await sendMpv({ command: ["set_property", "ab-loop-b", "no"] }).catch(() => {});
-    // Ensure active audio filter chain is applied (fallback without VIZ_AF only if mpv rejects it)
-    const afRes = await sendMpv({ command: ["set_property", "af", buildAfArg(true)] }, true).catch(() => null);
-    if (afRes && afRes.error && afRes.error !== "success") {
-      console.warn("[mpv] VIZ_AF rejected, applying clean audio chain:", afRes.error);
-      await sendMpv({ command: ["set_property", "af", buildAfArg(false)] }).catch(() => {});
-    }
+    await applyAfChainSafely();
     await sendMpv({ command: ["loadfile", playUrl, "replace"] }, true);
     await sendMpv({ command: ["set_property", "pause", false] }).catch(() => {});
   } finally {
@@ -1192,7 +1305,7 @@ export async function play(input) {
   }
 
   if (currentRequest.cancelled || myRequestId !== playRequestId) {
-    return { status: "cancelled", url: null, backend: "mpv+yt-dlp", meta: null };
+    return { status: "cancelled", url: null, backend: isLocalPlayback ? "mpv+local" : "mpv+yt-dlp", meta: null };
   }
 
   lastUrl = playUrl;
@@ -1210,7 +1323,7 @@ export async function play(input) {
   playerEvents.emit("track-started", { meta });
   scheduleVizSample();
 
-  return { status: state, url: playUrl, backend: "mpv+yt-dlp", meta };
+  return { status: state, url: playUrl, backend: isLocalPlayback ? "mpv+local" : "mpv+yt-dlp", meta };
 }
 
 export async function pause() {
@@ -1218,6 +1331,7 @@ export async function pause() {
   try {
     await sendMpv({ command: ["set_property", "pause", true] }, true);
     state = "paused";
+    playerEvents.emit("track-paused", { meta: lastMeta });
     return { status: state, url: lastUrl, meta: lastMeta };
   } catch {
     throw new Error("Nothing is playing");
@@ -1229,6 +1343,7 @@ export async function resume() {
   try {
     await sendMpv({ command: ["set_property", "pause", false] }, true);
     state = "playing";
+    playerEvents.emit("track-resumed", { meta: lastMeta });
     scheduleVizSample();
     return { status: state, url: lastUrl, meta: lastMeta };
   } catch {
@@ -1244,6 +1359,7 @@ export async function stop() {
   fftAnalyzer.stop();
   activeFftStream = null;
   resetMpvClock();
+  currentFadeGain = 1.0;
   playRequestId++;
   if (pendingPlayRequest) {
     pendingPlayRequest.cancelled = true;
@@ -1263,6 +1379,7 @@ export async function stop() {
     try {
       await sendMpv({ command: ["set_property", "ab-loop-a", "no"] }).catch(() => {});
       await sendMpv({ command: ["set_property", "ab-loop-b", "no"] }).catch(() => {});
+      await sendMpv({ command: ["set_property", "volume", getEffectiveVolume()] }).catch(() => {});
       await sendMpv({ command: ["stop"] }, true);
     } catch {}
   } else {
@@ -1272,6 +1389,7 @@ export async function stop() {
     } catch {}
   }
 
+  playerEvents.emit("track-stopped", { meta });
   setTimeout(() => { manualStopGuard = false; }, 120);
   return { status: state, url, meta };
 }
@@ -1287,6 +1405,7 @@ export async function seek(seconds) {
     mpvClock.at = performance.now();
     mpvClock.valid = true;
     mpvClock.buffering = false;
+    playerEvents.emit("track-seeked", { position: targetSec, meta: lastMeta });
   } catch {
     throw new Error("Player not ready yet");
   }
@@ -1297,18 +1416,31 @@ export function getVolume() {
   return currentVolume;
 }
 
+export async function setFadeGain(mult) {
+  const n = Number(mult);
+  currentFadeGain = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1.0;
+  const eff = getEffectiveVolume();
+  if (playerProcess && !playerProcess.killed && ipcClient && !ipcClient.destroyed) {
+    try {
+      await sendMpv({ command: ["set_property", "volume", eff] });
+    } catch {}
+  }
+  return { fadeGain: currentFadeGain, effectiveVolume: eff };
+}
+
 export async function setVolume(level) {
   const vol = Math.max(0, Math.min(100, Number(level)));
   if (Number.isNaN(vol)) throw new Error("Volume must be a number 0-100");
   currentVolume = Math.round(vol);
+  const eff = getEffectiveVolume();
 
   if (playerProcess && !playerProcess.killed) {
     try {
-      await sendMpv({ command: ["set_property", "volume", currentVolume] });
+      await sendMpv({ command: ["set_property", "volume", eff] });
     } catch {}
   } else if (ipcClient && !ipcClient.destroyed) {
     try {
-      await sendMpv({ command: ["set_property", "volume", currentVolume] });
+      await sendMpv({ command: ["set_property", "volume", eff] });
     } catch {}
   }
 
@@ -1343,7 +1475,12 @@ export async function setAudioSettings({
   reverbDecay,
   reverbDelay,
   vibe,
-  loudnorm
+  loudnorm,
+  autoEqProfile,
+  crossfeed,
+  vocalReduction,
+  lofiCassette,
+  orbit8d
 } = {}) {
   if (vibe === "slowed") {
     currentVibe = "slowed";
@@ -1369,6 +1506,10 @@ export async function setAudioSettings({
     currentReverbMix = 0;
     currentReverbDecay = 0.45;
     currentReverbDelay = 60;
+    currentCrossfeed = false;
+    currentVocalReduction = false;
+    currentLofiCassette = false;
+    currentOrbit8d = false;
   } else if (vibe === "custom") {
     currentVibe = "custom";
   }
@@ -1417,17 +1558,37 @@ export async function setAudioSettings({
     currentLoudnorm = loudnorm;
   }
 
+  if (typeof autoEqProfile === "string") {
+    currentAutoEqProfile = getAutoEqProfile(autoEqProfile).id;
+  }
+
+  if (typeof crossfeed === "boolean") {
+    currentCrossfeed = crossfeed;
+  }
+
+  if (typeof vocalReduction === "boolean") {
+    currentVocalReduction = vocalReduction;
+  }
+
+  if (typeof lofiCassette === "boolean") {
+    currentLofiCassette = lofiCassette;
+  }
+
+  if (typeof orbit8d === "boolean") {
+    currentOrbit8d = orbit8d;
+  }
+
   if (playerProcess && !playerProcess.killed) {
     try {
       await Promise.all([
         sendMpv({ command: ["set_property", "speed", currentSpeed] }).catch(() => {}),
         sendMpv({ command: ["set_property", "audio-pitch-correction", currentPitchCorrection] }).catch(() => {}),
-        sendMpv({ command: ["set_property", "af", buildAfArg(true)] }).catch(() => {})
+        applyAfChainSafely()
       ]);
     } catch {}
   }
 
-  return {
+  const out = {
     speed: currentSpeed,
     pitchCorrection: currentPitchCorrection,
     pitchSemitones: currentPitchSemitones,
@@ -1435,8 +1596,15 @@ export async function setAudioSettings({
     reverbDecay: currentReverbDecay,
     reverbDelay: currentReverbDelay,
     vibe: currentVibe,
-    loudnorm: currentLoudnorm
+    loudnorm: currentLoudnorm,
+    autoEqProfile: currentAutoEqProfile,
+    crossfeed: currentCrossfeed,
+    vocalReduction: currentVocalReduction,
+    lofiCassette: currentLofiCassette,
+    orbit8d: currentOrbit8d
   };
+  playerEvents.emit("audio-settings-changed", out);
+  return out;
 }
 
 export async function setEq(input) {
@@ -1478,17 +1646,19 @@ export async function setEq(input) {
   if (playerProcess && !playerProcess.killed) {
     try {
       if (!ipcClient || ipcClient.destroyed) await connectIpc(15);
-      await sendMpv({ command: ["set_property", "af", buildAfArg()] });
+      await applyAfChainSafely();
     } catch (err) {
       console.error("[eq] Failed to apply EQ:", err.message);
     }
   }
 
-  return {
+  const out = {
     eq: currentEq,
     bands: [...currentEqBands],
     preset: currentEqPreset
   };
+  playerEvents.emit("audio-settings-changed", { eqBands: out.bands, eqPreset: out.preset });
+  return out;
 }
 
 export async function setAbLoop({ a, b, clear } = {}) {
@@ -1694,6 +1864,12 @@ export async function getStatus() {
     vibe: currentVibe,
     loopOne: currentLoopOne,
     loudnorm: currentLoudnorm,
+    autoEqProfile: currentAutoEqProfile,
+    crossfeed: currentCrossfeed,
+    vocalReduction: currentVocalReduction,
+    lofiCassette: currentLofiCassette,
+    orbit8d: currentOrbit8d,
+    bpm: fftAnalyzer.estimatedBpm,
     eqBands: [...currentEqBands],
     eqPreset: currentEqPreset,
     abLoop: { ...abLoop },

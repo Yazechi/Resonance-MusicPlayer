@@ -195,14 +195,19 @@ export function addTrack(playlistId, track) {
   if (!track?.id || !track?.title) throw new Error("Track must have id and title");
   if (pl.tracks.some(t => t.id === track.id)) throw new Error("Track already in playlist");
   const thumb = stableThumbnail(track.id, track.thumbnail);
-  pl.tracks.push({
+  const entry = {
     id: track.id,
     title: track.title,
     uploader: track.uploader || "",
     duration: track.duration || null,
     thumbnail: thumb,
     addedAt: Date.now()
-  });
+  };
+  if (track.source) entry.source = String(track.source);
+  if (typeof track.durationSeconds === "number" && Number.isFinite(track.durationSeconds)) {
+    entry.durationSeconds = track.durationSeconds;
+  }
+  pl.tracks.push(entry);
   if (!pl.coverUrl && thumb) pl.coverUrl = thumb;
   pl.updatedAt = Date.now();
   save();
@@ -226,14 +231,19 @@ export function bulkAddTracks(playlistId, tracks) {
 
     existingIds.add(trackId);
     const thumb = stableThumbnail(trackId, track.thumbnail);
-    pl.tracks.push({
+    const entry = {
       id: trackId,
       title: track.title.trim(),
       uploader: typeof track.uploader === "string" ? track.uploader.trim() : "",
       duration: track.duration || null,
       thumbnail: thumb,
       addedAt: now + importedCount
-    });
+    };
+    if (track.source) entry.source = String(track.source);
+    if (typeof track.durationSeconds === "number" && Number.isFinite(track.durationSeconds)) {
+      entry.durationSeconds = track.durationSeconds;
+    }
+    pl.tracks.push(entry);
     if (!pl.coverUrl && thumb) pl.coverUrl = thumb;
     importedCount++;
   }
@@ -296,14 +306,21 @@ export function exportPlaylistM3U(id) {
 /* ---- Favorites API ---- */
 
 export function listFavorites() {
-  return favorites.map(f => ({
-    id: f.id,
-    title: f.title,
-    uploader: f.uploader || "",
-    duration: f.duration || null,
-    thumbnail: stableThumbnail(f.id, f.thumbnail),
-    addedAt: f.addedAt || 0
-  }));
+  return favorites.map(f => {
+    const out = {
+      id: f.id,
+      title: f.title,
+      uploader: f.uploader || "",
+      duration: f.duration || null,
+      thumbnail: stableThumbnail(f.id, f.thumbnail),
+      addedAt: f.addedAt || 0
+    };
+    if (f.source) out.source = f.source;
+    if (typeof f.durationSeconds === "number" && Number.isFinite(f.durationSeconds)) {
+      out.durationSeconds = f.durationSeconds;
+    }
+    return out;
+  });
 }
 
 export function isFavorite(id) {
@@ -323,14 +340,19 @@ export function toggleFavorite(track) {
     favorites.splice(existingIdx, 1);
     favState = false;
   } else {
-    favorites.unshift({
+    const favEntry = {
       id: trackId,
       title: track.title || "Untitled",
       uploader: track.uploader || "",
       duration: track.duration || null,
       thumbnail: stableThumbnail(trackId, track.thumbnail),
       addedAt: Date.now()
-    });
+    };
+    if (track.source) favEntry.source = String(track.source);
+    if (typeof track.durationSeconds === "number" && Number.isFinite(track.durationSeconds)) {
+      favEntry.durationSeconds = track.durationSeconds;
+    }
+    favorites.unshift(favEntry);
     favState = true;
   }
 
@@ -339,4 +361,108 @@ export function toggleFavorite(track) {
     isFavorite: favState,
     favorites: listFavorites()
   };
+}
+
+/* ---- Full Library Export & Two-Way LWW Merge (Resonance Link Sync) ---- */
+
+export function exportLibraryState() {
+  return {
+    playlists: playlists.map(pl => ({
+      ...pl,
+      tracks: (pl.tracks || []).map(normalizeTrack)
+    })),
+    favorites: listFavorites()
+  };
+}
+
+export function mergeLibraryState({ playlists: incomingPlaylists, favorites: incomingFavorites } = {}) {
+  let plChanged = false;
+  let favChanged = false;
+
+  if (Array.isArray(incomingPlaylists)) {
+    const localById = new Map(playlists.map(p => [p.id, p]));
+    for (const inc of incomingPlaylists) {
+      if (!inc || typeof inc.id !== "string" || !inc.id.trim() || !inc.name) continue;
+      const existing = localById.get(inc.id);
+      const incTracks = Array.isArray(inc.tracks) ? inc.tracks.filter(t => t && t.id && t.title) : [];
+
+      if (!existing) {
+        const deduped = [];
+        const seen = new Set();
+        for (const t of incTracks) {
+          if (seen.has(t.id)) continue;
+          seen.add(t.id);
+          deduped.push(normalizeTrack(t));
+        }
+        const cover = deduped.find(t => t.thumbnail)?.thumbnail || inc.coverUrl || null;
+        const created = {
+          id: inc.id.trim(),
+          name: String(inc.name).trim(),
+          description: typeof inc.description === "string" ? inc.description.trim() : "",
+          tracks: deduped,
+          coverUrl: cover,
+          createdAt: Number(inc.createdAt) || Date.now(),
+          updatedAt: Number(inc.updatedAt) || Date.now()
+        };
+        playlists.push(created);
+        localById.set(created.id, created);
+        plChanged = true;
+      } else {
+        const incUpdated = Number(inc.updatedAt) || 0;
+        const locUpdated = Number(existing.updatedAt) || 0;
+        if (incUpdated > locUpdated) {
+          existing.name = String(inc.name).trim();
+          if (typeof inc.description === "string") existing.description = inc.description.trim();
+          existing.updatedAt = incUpdated;
+          plChanged = true;
+        }
+        // Union tracks preserving order and deduping by track.id
+        const existingIds = new Set((existing.tracks || []).map(t => t.id));
+        for (const t of incTracks) {
+          if (!existingIds.has(t.id)) {
+            existingIds.add(t.id);
+            existing.tracks.push(normalizeTrack(t));
+            if (!existing.coverUrl && t.thumbnail) existing.coverUrl = stableThumbnail(t.id, t.thumbnail);
+            plChanged = true;
+          }
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(incomingFavorites)) {
+    const favById = new Map(favorites.map(f => [f.id, f]));
+    for (const f of incomingFavorites) {
+      if (!f || typeof f.id !== "string" || !f.id.trim()) continue;
+      const id = f.id.trim();
+      const prev = favById.get(id);
+      if (!prev) {
+        const entry = {
+          id,
+          title: f.title || "Untitled",
+          uploader: f.uploader || "",
+          duration: f.duration || null,
+          thumbnail: stableThumbnail(id, f.thumbnail),
+          addedAt: Number(f.addedAt) || Date.now()
+        };
+        if (f.source) entry.source = String(f.source);
+        if (typeof f.durationSeconds === "number" && Number.isFinite(f.durationSeconds)) {
+          entry.durationSeconds = f.durationSeconds;
+        }
+        favorites.push(entry);
+        favById.set(id, entry);
+        favChanged = true;
+      } else if ((Number(f.addedAt) || 0) > (Number(prev.addedAt) || 0)) {
+        prev.addedAt = Number(f.addedAt);
+        favChanged = true;
+      }
+    }
+    if (favChanged) {
+      favorites.sort((a, b) => (Number(b.addedAt) || 0) - (Number(a.addedAt) || 0));
+    }
+  }
+
+  if (plChanged) save(true);
+  if (favChanged) saveFavorites(true);
+  return exportLibraryState();
 }

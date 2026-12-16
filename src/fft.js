@@ -139,7 +139,7 @@ function resolveFfmpegBinary() {
   return null;
 }
 
-const FFMPEG_CMD = resolveFfmpegBinary();
+export const FFMPEG_CMD = resolveFfmpegBinary();
 
 // ── Analyzer Class ────────────────────────────────────────────────────────
 export class RealFftAnalyzer {
@@ -176,6 +176,17 @@ export class RealFftAnalyzer {
     this.hatPulse = 0;
     this.envPeak = 0.25;
     this.hasPrevSpec = false;
+
+    // Live BPM estimator (24-slot rolling kick-onset buffer)
+    this.kickTimes = [];
+    this.estimatedBpm = null;
+    this.bpmConfidence = 0;
+
+    // Running 4D sonic fingerprint accumulators for current track
+    this.featureFrames = 0;
+    this.sumEnergy = 0;
+    this.sumBrightness = 0;
+    this.sumBass = 0;
   }
 
   isAvailable() {
@@ -197,6 +208,72 @@ export class RealFftAnalyzer {
     this.hatPulse = 0;
     this.envPeak = 0.25;
     this.hasPrevSpec = false;
+    this.kickTimes = [];
+    this.estimatedBpm = null;
+    this.bpmConfidence = 0;
+    this.featureFrames = 0;
+    this.sumEnergy = 0;
+    this.sumBrightness = 0;
+    this.sumBass = 0;
+  }
+
+  updateBpmEstimate(kickTimestampMs) {
+    if (this.kickTimes.length > 0 && kickTimestampMs - this.kickTimes[this.kickTimes.length - 1] > 3500) {
+      this.kickTimes = [];
+    }
+    this.kickTimes.push(kickTimestampMs);
+    if (this.kickTimes.length > 24) {
+      this.kickTimes.shift();
+    }
+    if (this.kickTimes.length < 4) return;
+
+    const candidates = [];
+    for (let i = 1; i < this.kickTimes.length; i++) {
+      const dt = this.kickTimes[i] - this.kickTimes[i - 1];
+      if (dt >= 220 && dt <= 1850) {
+        let bpm = 60000 / dt;
+        while (bpm < 65) bpm *= 2;
+        while (bpm > 185) bpm /= 2;
+        candidates.push(bpm);
+      }
+    }
+    if (candidates.length < 3) return;
+
+    candidates.sort((a, b) => a - b);
+    const mid = Math.floor(candidates.length / 2);
+    const median = candidates.length % 2 === 1
+      ? candidates[mid]
+      : (candidates[mid - 1] + candidates[mid]) * 0.5;
+
+    let closeCount = 0;
+    let closeSum = 0;
+    for (const c of candidates) {
+      if (Math.abs(c - median) <= median * 0.08) {
+        closeCount++;
+        closeSum += c;
+      }
+    }
+    const avg = closeCount > 0 ? (closeSum / closeCount) : median;
+    const confidence = clamp01((closeCount / candidates.length) * Math.min(1, candidates.length / 8));
+
+    if (this.estimatedBpm === null) {
+      this.estimatedBpm = Math.round(avg);
+    } else if (confidence >= 0.35) {
+      this.estimatedBpm = Math.round(this.estimatedBpm * 0.65 + avg * 0.35);
+    }
+    this.bpmConfidence = Number(confidence.toFixed(2));
+  }
+
+  getRunningFeatureSummary() {
+    if (this.featureFrames < 10) return null;
+    const n = this.featureFrames;
+    return {
+      frames: n,
+      bpm: this.estimatedBpm,
+      energy: Number(clamp01(this.sumEnergy / n).toFixed(3)),
+      brightness: Number(clamp01(this.sumBrightness / n).toFixed(3)),
+      bass: Number(clamp01(this.sumBass / n).toFixed(3))
+    };
   }
 
   stop() {
@@ -223,14 +300,16 @@ export class RealFftAnalyzer {
   }
 
   start(streamUrl, httpHeaders = null, startSec = 0) {
-    if (!FFMPEG_CMD || !streamUrl || !/^https?:\/\//i.test(streamUrl)) {
+    const isHttp = typeof streamUrl === "string" && /^https?:\/\//i.test(streamUrl);
+    const isLocalFile = typeof streamUrl === "string" && !isHttp && fs.existsSync(streamUrl);
+    if (!FFMPEG_CMD || !streamUrl || (!isHttp && !isLocalFile)) {
       this.stop();
       return false;
     }
 
     this.killProc();
     this.activeUrl = streamUrl;
-    this.activeHeaders = httpHeaders;
+    this.activeHeaders = isLocalFile ? null : httpHeaders;
     this.chunks.clear();
     this.pendingBuf = Buffer.alloc(0);
     const sec0 = Math.max(0, Math.floor(startSec));
@@ -243,15 +322,17 @@ export class RealFftAnalyzer {
 
     const args = ["-hide_banner", "-loglevel", "error", "-nostdin"];
 
-    // Pass matching CDN headers so YouTube streams never return 403
-    if (httpHeaders && typeof httpHeaders === "object") {
-      const ua = httpHeaders["User-Agent"] || httpHeaders["user-agent"];
-      if (ua) args.push("-user_agent", ua);
-      const ref = httpHeaders["Referer"] || httpHeaders["referer"];
-      if (ref) args.push("-headers", `Referer: ${ref}\r\n`);
-    }
+    if (!isLocalFile) {
+      // Pass matching CDN headers so YouTube streams never return 403
+      if (httpHeaders && typeof httpHeaders === "object") {
+        const ua = httpHeaders["User-Agent"] || httpHeaders["user-agent"];
+        if (ua) args.push("-user_agent", ua);
+        const ref = httpHeaders["Referer"] || httpHeaders["referer"];
+        if (ref) args.push("-headers", `Referer: ${ref}\r\n`);
+      }
 
-    args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3");
+      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3");
+    }
     if (sec0 > 0) {
       args.push("-ss", String(sec0));
     }
@@ -426,6 +507,8 @@ export class RealFftAnalyzer {
         flux: 0, low: 0, mid: 0, high: 0,
         sub: 0, bass: 0, lowMid: 0, vocal: 0, highMid: 0, treble: 0, hihat: 0,
         beat: 0, kick: 0, snare: 0, centroid: 0,
+        bpm: this.estimatedBpm,
+        bpmConfidence: this.bpmConfidence,
         bands: new Array(NUM_BANDS).fill(0),
         wave: new Array(64).fill(0)
       };
@@ -512,6 +595,7 @@ export class RealFftAnalyzer {
     if (kickHit > 0) {
       this.lastKickAt = now;
       this.kickPulse = Math.max(this.kickPulse, kickHit);
+      this.updateBpmEstimate(now);
     } else {
       this.kickPulse *= 0.84;
     }
@@ -592,6 +676,13 @@ export class RealFftAnalyzer {
     const snare = clamp01(this.snarePulse);
     const beat = clamp01(Math.max(kick, snare * 0.65));
     const low = clamp01(Math.max(sub * 0.5 + kickZone * 0.5, bass * 0.85) + kick * 0.22);
+    const bassOut = clamp01(Math.max(kickZone, bass) + kick * 0.22);
+
+    // Accumulate running 4D sonic fingerprint for the active track
+    this.featureFrames++;
+    this.sumEnergy += rms;
+    this.sumBrightness += clamp01((centroid - 300) / 4500);
+    this.sumBass += bassOut;
 
     return {
       fft: true,
@@ -606,7 +697,7 @@ export class RealFftAnalyzer {
       mid: Number(vocal.toFixed(3)),
       high: Number(clamp01(Math.max(highMid * 0.6 + hihat * 0.5, hihat) + this.hatPulse * 0.25).toFixed(3)),
       sub: Number(sub.toFixed(3)),
-      bass: Number(clamp01(Math.max(kickZone, bass) + kick * 0.22).toFixed(3)),
+      bass: Number(bassOut.toFixed(3)),
       lowMid: Number(lowMid.toFixed(3)),
       vocal: Number(vocal.toFixed(3)),
       highMid: Number(highMid.toFixed(3)),
@@ -616,6 +707,8 @@ export class RealFftAnalyzer {
       kick: Number(kick.toFixed(3)),
       snare: Number(snare.toFixed(3)),
       centroid,
+      bpm: this.estimatedBpm,
+      bpmConfidence: this.bpmConfidence,
       bands: this.bandsOut.slice(),
       wave: this.waveOut.slice()
     };
