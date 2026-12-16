@@ -30,14 +30,24 @@ object SmartMixEngine {
         if (queue.isEmpty()) return -1
         if (queue.size == 1) return 0
 
-        val candidates = queue.indices.filter { it != currentIndex }
+        // Deduplicate by ID & normalized cleaned title so duplicate uploads cannot repeat
+        val curTrack = queue.getOrNull(currentIndex)
+        val curTitleNorm = normTitle(curTrack?.title.orEmpty())
+        val recentNormTitles = recentTrackIds.mapNotNull { id ->
+            queue.firstOrNull { it.id == id }?.let { normTitle(it.title) }
+        }.toSet()
+
+        val candidates = queue.indices.filter { idx ->
+            idx != currentIndex &&
+                (curTitleNorm.isBlank() || normTitle(queue[idx].title) != curTitleNorm)
+        }.ifEmpty { queue.indices.filter { it != currentIndex } }
         if (candidates.isEmpty()) return currentIndex
 
         if (!vaultDiggerEnabled) {
             return candidates.random()
         }
 
-        val currentArtist = queue.getOrNull(currentIndex)?.uploader?.trim()?.lowercase().orEmpty()
+        val currentArtist = normArtist(curTrack?.uploader.orEmpty())
         val now = System.currentTimeMillis()
 
         // Map trackId -> last played timestamp & total play count from history
@@ -49,13 +59,19 @@ object SmartMixEngine {
             if (h.ts > prev) lastPlayedAt[h.id] = h.ts
         }
 
+        // Strongly avoid repeating any song played in the current session cycle until all tracks played
+        val recentSet = recentTrackIds.takeLast(min(30, max(5, queue.size - 1))).toSet()
+        val unplayedInCycle = candidates.filter { idx ->
+            val tr = queue[idx]
+            !recentSet.contains(tr.id) && (normTitle(tr.title).isBlank() || !recentNormTitles.contains(normTitle(tr.title)))
+        }
+        val basePool = if (unplayedInCycle.isNotEmpty()) unplayedInCycle else candidates
+
         // Prefer different artist when available
         val diffArtistCandidates = if (currentArtist.isNotBlank()) {
-            candidates.filter { queue[it].uploader.trim().lowercase() != currentArtist }
-        } else candidates
-        val pool = if (diffArtistCandidates.isNotEmpty()) diffArtistCandidates else candidates
-
-        val recentSet = recentTrackIds.takeLast(min(10, max(3, queue.size / 2))).toSet()
+            basePool.filter { normArtist(queue[it].uploader) != currentArtist }
+        } else basePool
+        val pool = if (diffArtistCandidates.isNotEmpty()) diffArtistCandidates else basePool
         val weights = DoubleArray(pool.size)
         var totalWeight = 0.0
 
@@ -245,13 +261,29 @@ object SmartMixEngine {
      * - "winddown": Descending energy & BPM
      * - "similar": Greedy 4D Euclidean nearest-neighbor chain starting from currentTrack
      */
+    private fun normTitle(raw: String): String {
+        return raw.lowercase()
+            .replace(Regex("【[^】]*】|『[^』]*』"), " ")
+            .replace(Regex("[\\(\\[（][^\\)\\]）]*?(official|video|mv|audio|lyric|lyrics|hd|4k|live|full|ver\\.?|version)[^\\)\\]）]*?[\\)\\]）]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), "")
+            .trim()
+    }
+
+    private fun normArtist(raw: String): String {
+        return raw.trim().lowercase()
+            .replace(Regex("\\s*-\\s*topic$"), "")
+            .replace(Regex("vevo$"), "")
+            .replace(Regex("\\b(official|music|channel)\\b"), "")
+            .trim()
+    }
+
     fun sequenceByFlow(
         tracks: List<Track>,
         currentTrack: Track?,
         mode: String,
         featuresMap: Map<String, TrackSonicFeatures>
     ): List<Track> {
-        if (tracks.size <= 2) return tracks
+        if (tracks.size <= 1) return tracks
 
         fun vec(t: Track): TrackSonicFeatures {
             return featuresMap[t.id] ?: estimateFallbackFeatures(t)

@@ -58,6 +58,10 @@ import {
   getTrackAudioMemory,
   setTrackAudioMemory,
   deleteTrackAudioMemory,
+  listDspPresets,
+  saveDspPreset,
+  deleteDspPreset,
+  romanizeLyricsLines,
   getAllTrackFeatures,
   setTrackFeature,
   mergeTrackFeatures,
@@ -296,12 +300,25 @@ playerEvents.on("track-started", async (data) => {
           vibe: mem.vibe || "custom",
           loudnorm: mem.loudnorm,
           autoEqProfile: mem.autoEqProfile,
+          preampDb: mem.preampDb,
+          stereoBalance: mem.stereoBalance,
+          monoDownmix: mem.monoDownmix,
+          stereoWidth: mem.stereoWidth,
+          haasWidener: mem.haasWidener,
+          subBassBoost: mem.subBassBoost,
+          vocalPresence: mem.vocalPresence,
+          tubeWarmth: mem.tubeWarmth,
+          compressorPunch: mem.compressorPunch,
           crossfeed: mem.crossfeed,
+          crossfeedStrength: mem.crossfeedStrength,
           vocalReduction: mem.vocalReduction,
+          vocalCutStrength: mem.vocalCutStrength,
           lofiCassette: mem.lofiCassette,
-          orbit8d: mem.orbit8d
+          lofiGrit: mem.lofiGrit,
+          orbit8d: mem.orbit8d,
+          orbitSpeed: mem.orbitSpeed
         });
-        if (Array.isArray(mem.eqBands) && mem.eqBands.length === 5) {
+        if (Array.isArray(mem.eqBands) && (mem.eqBands.length === 10 || mem.eqBands.length === 5)) {
           await setEq({ bands: mem.eqBands, preset: mem.eqPreset || "custom" });
         }
         broadcastSse("audio-memory-applied", { trackId: meta.id, settings: { ...applied, eqBands: mem.eqBands, eqPreset: mem.eqPreset } });
@@ -594,40 +611,31 @@ app.post("/api/seek", async (req, res) => {
 
 app.post("/api/audio-settings", async (req, res) => {
   try {
-    const {
-      speed,
-      pitchCorrection,
-      pitchSemitones,
-      reverbMix,
-      reverbDecay,
-      reverbDelay,
-      vibe,
-      loudnorm,
-      autoEqProfile,
-      crossfeed,
-      vocalReduction,
-      lofiCassette,
-      orbit8d
-    } = req.body || {};
-    const result = await setAudioSettings({
-      speed,
-      pitchCorrection,
-      pitchSemitones,
-      reverbMix,
-      reverbDecay,
-      reverbDelay,
-      vibe,
-      loudnorm,
-      autoEqProfile,
-      crossfeed,
-      vocalReduction,
-      lofiCassette,
-      orbit8d
-    });
+    const result = await setAudioSettings(req.body || {});
     res.json({ ok: true, result });
   } catch (err) {
     sendError(res, err);
   }
+});
+
+app.get("/api/dsp-presets", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, presets: listDspPresets() });
+});
+
+app.post("/api/dsp-presets", (req, res) => {
+  try {
+    const { name, settings } = req.body || {};
+    const preset = saveDspPreset(name, settings || {});
+    res.json({ ok: true, preset, presets: listDspPresets() });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.delete("/api/dsp-presets/:id", (req, res) => {
+  const removed = deleteDspPreset(req.params.id);
+  res.json({ ok: true, removed, presets: listDspPresets() });
 });
 
 app.post("/api/eq", async (req, res) => {
@@ -1051,6 +1059,17 @@ app.get("/api/lyrics", async (req, res) => {
   }
 });
 
+app.post("/api/lyrics/romanize", async (req, res) => {
+  try {
+    const { lines, trackKey } = req.body || {};
+    if (!Array.isArray(lines)) return sendError(res, new Error("lines array is required"), 400);
+    const romanized = await romanizeLyricsLines(lines.slice(0, 400), String(trackKey || ""));
+    res.json({ ok: true, lines: romanized });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
 // ── Queue Sync Routes ─────────────────────────────────────────────────────
 
 app.get("/api/queue", (_req, res) => {
@@ -1370,9 +1389,9 @@ app.get("/api/smart-mixes", (_req, res) => {
 
 app.post("/api/shuffle/vault-digger", (req, res) => {
   try {
-    const { tracks } = req.body || {};
+    const { tracks, lastArtist = null, recentKeys = [], excludeKey = null } = req.body || {};
     if (!Array.isArray(tracks)) return sendError(res, new Error("tracks array is required"), 400);
-    const ordered = pickVaultDiggerOrder(tracks, getHistory(500));
+    const ordered = pickVaultDiggerOrder(tracks, getHistory(500), { lastArtist, recentKeys, excludeKey });
     res.json({ ok: true, tracks: ordered });
   } catch (err) {
     sendError(res, err, 400);
@@ -1626,10 +1645,23 @@ app.get("/api/link/handoff", async (req, res) => {
         vibe: st.vibe,
         loudnorm: st.loudnorm,
         autoEqProfile: st.autoEqProfile,
+        preampDb: st.preampDb,
+        stereoBalance: st.stereoBalance,
+        monoDownmix: st.monoDownmix,
+        stereoWidth: st.stereoWidth,
+        haasWidener: st.haasWidener,
+        subBassBoost: st.subBassBoost,
+        vocalPresence: st.vocalPresence,
+        tubeWarmth: st.tubeWarmth,
+        compressorPunch: st.compressorPunch,
         crossfeed: st.crossfeed,
+        crossfeedStrength: st.crossfeedStrength,
         vocalReduction: st.vocalReduction,
+        vocalCutStrength: st.vocalCutStrength,
         lofiCassette: st.lofiCassette,
+        lofiGrit: st.lofiGrit,
         orbit8d: st.orbit8d,
+        orbitSpeed: st.orbitSpeed,
         eqBands: st.eqBands,
         eqPreset: st.eqPreset
       }
@@ -1648,7 +1680,7 @@ app.post("/api/link/handoff", async (req, res) => {
     }
     if (audioSettings && typeof audioSettings === "object") {
       await setAudioSettings(audioSettings).catch(() => {});
-      if (Array.isArray(audioSettings.eqBands) && audioSettings.eqBands.length === 5) {
+      if (Array.isArray(audioSettings.eqBands) && (audioSettings.eqBands.length === 10 || audioSettings.eqBands.length === 5)) {
         await setEq({ bands: audioSettings.eqBands, preset: audioSettings.eqPreset || "custom" }).catch(() => {});
       }
     }

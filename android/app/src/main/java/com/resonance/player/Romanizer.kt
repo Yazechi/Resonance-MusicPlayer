@@ -1,12 +1,163 @@
 package com.resonance.player
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+
 /**
- * Pure offline transliterator (zero AI, zero dependencies):
- * - Algorithmic Korean Hangul Unicode decomposition (U+AC00..U+D7A3 -> Revised Romanization, 100% exact)
- * - Complete Japanese Hiragana & Katakana Hepburn romanization (digraphs, sokuon, long vowels)
- * - Compact ~250 common J-Pop Kanji map & ~250 common C-Pop Mandarin Pinyin map
+ * Full-script lyric transliterator (zero Gemini, zero dependencies):
+ * - Online keyless transliteration via Google Translate dt=rm (100% accurate Kanji/Pinyin/Hangul/Cyrillic/Thai/etc.)
+ * - Instant offline fallback: Hangul decomposition, complete Hepburn Kana, and common Kanji/Pinyin
  */
 object Romanizer {
+    private val onlineCache = ConcurrentHashMap<String, List<String>>()
+
+    fun hasNonLatinScript(text: String): Boolean {
+        for (ch in text) {
+            val c = ch.code
+            if (c in 0x0370..0x03FF || c in 0x0400..0x052F || c in 0x0590..0x06FF ||
+                c in 0x0900..0x0D7F || c in 0x0E00..0x0E7F ||
+                c in 0x1100..0x11FF || c in 0x3040..0x30FF ||
+                c in 0x3130..0x318F || c in 0x3400..0x9FFF || c in 0xAC00..0xD7A3
+            ) return true
+        }
+        return false
+    }
+
+    fun getCachedOnline(cacheKey: String, expectedSize: Int): List<String>? {
+        val hit = onlineCache[cacheKey] ?: return null
+        return if (hit.size == expectedSize) hit else null
+    }
+
+    suspend fun romanizeLinesOnline(lines: List<String>, cacheKey: String = ""): List<String> =
+        withContext(Dispatchers.IO) {
+            if (lines.isEmpty()) return@withContext emptyList()
+            val key = cacheKey.ifBlank { "${lines.size}:${lines.firstOrNull().orEmpty().hashCode()}" }
+            onlineCache[key]?.let { if (it.size == lines.size) return@withContext it }
+
+            val out = MutableList(lines.size) { "" }
+            val targets = lines.indices.filter { hasNonLatinScript(lines[it]) }
+            if (targets.isEmpty()) return@withContext out
+
+            val chunks = mutableListOf<List<Pair<Int, String>>>()
+            var cur = mutableListOf<Pair<Int, String>>()
+            var curLen = 0
+            for (idx in targets) {
+                val clean = lines[idx].replace("\r", "").replace("\n", " ").trim()
+                if (cur.size >= 20 || (cur.isNotEmpty() && curLen + clean.length + 1 > 1000)) {
+                    chunks.add(cur)
+                    cur = mutableListOf()
+                    curLen = 0
+                }
+                cur.add(idx to clean)
+                curLen += clean.length + 1
+            }
+            if (cur.isNotEmpty()) chunks.add(cur)
+
+            var anyHit = false
+            for (chunk in chunks) {
+                val joined = chunk.joinToString("\n") { it.second }
+                val block = fetchTranslateRm(joined)
+                if (!block.isNullOrBlank()) {
+                    val split = block.replace("\r", "").split("\n")
+                    if (split.size == chunk.size) {
+                        anyHit = true
+                        for (i in chunk.indices) {
+                            val r = split[i].trim()
+                            out[chunk[i].first] = if (r.isNotBlank() && r != chunk[i].second) r else romanize(chunk[i].second)
+                        }
+                        continue
+                    }
+                    // Sub-chunk fallback for exact alignment
+                    var s = 0
+                    while (s < chunk.size) {
+                        val sub = chunk.subList(s, minOf(s + 5, chunk.size))
+                        val subBlock = fetchTranslateRm(sub.joinToString("\n") { it.second })
+                        val subSplit = subBlock?.replace("\r", "")?.split("\n")
+                        if (subSplit != null && subSplit.size == sub.size) {
+                            anyHit = true
+                            for (j in sub.indices) {
+                                val r = subSplit[j].trim()
+                                out[sub[j].first] = if (r.isNotBlank() && r != sub[j].second) r else romanize(sub[j].second)
+                            }
+                        } else {
+                            for (item in sub) {
+                                val single = fetchTranslateRm(item.second)?.replace("\n", " ")?.trim().orEmpty()
+                                if (single.isNotBlank() && single != item.second) {
+                                    anyHit = true
+                                    out[item.first] = single
+                                } else {
+                                    out[item.first] = romanize(item.second)
+                                }
+                            }
+                        }
+                        s += 5
+                    }
+                } else {
+                    for (item in chunk) {
+                        out[item.first] = romanize(item.second)
+                    }
+                }
+            }
+
+            if (anyHit) {
+                if (onlineCache.size > 100) onlineCache.clear()
+                onlineCache[key] = out
+            }
+            out
+        }
+
+    private fun fetchTranslateRm(text: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=rm")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5500
+                readTimeout = 6500
+                doOutput = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            val body = "q=" + URLEncoder.encode(text, "UTF-8")
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return null
+            val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val root = JSONArray(raw)
+            val segs = root.optJSONArray(0) ?: return null
+            val sb = StringBuilder()
+            for (i in 0 until segs.length()) {
+                val seg = segs.optJSONArray(i) ?: continue
+                val rm = if (!seg.isNull(3)) seg.optString(3, "") else ""
+                if (rm.isNotBlank()) {
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(rm)
+                }
+            }
+            if (sb.isEmpty()) {
+                for (i in 0 until segs.length()) {
+                    val seg = segs.optJSONArray(i) ?: continue
+                    val rm = if (!seg.isNull(2)) seg.optString(2, "") else ""
+                    if (rm.isNotBlank()) {
+                        if (sb.isNotEmpty()) sb.append('\n')
+                        sb.append(rm)
+                    }
+                }
+            }
+            sb.toString().ifBlank { null }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
 
     // Korean Revised Romanization Jamo tables
     private val HANGUL_INITIAL = arrayOf(

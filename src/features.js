@@ -15,6 +15,7 @@ const TRACK_FEATURES_PATH = path.join(ROOT_DIR, "track-features.json");
 const LOCAL_LIBRARY_PATH = path.join(ROOT_DIR, "local-library.json");
 const LORE_CACHE_PATH = path.join(ROOT_DIR, "lore-cache.json");
 const FEATURE_SETTINGS_PATH = path.join(ROOT_DIR, "feature-settings.json");
+const DSP_PRESETS_PATH = path.join(ROOT_DIR, "dsp-presets.json");
 const OFFLINE_INDEX_PATH = path.join(CACHE_DIR, "index.json");
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -386,6 +387,7 @@ let trackFeaturesStore = toNullProtoDict(readJsonSafe(TRACK_FEATURES_PATH, {}));
 let localLibraryStore = readJsonSafe(LOCAL_LIBRARY_PATH, []);
 let loreCacheStore = toNullProtoDict(readJsonSafe(LORE_CACHE_PATH, {}));
 let offlineIndexStore = toNullProtoDict(readJsonSafe(OFFLINE_INDEX_PATH, {}));
+let dspPresetsStore = readJsonSafe(DSP_PRESETS_PATH, []);
 
 const DEFAULT_FEATURE_SETTINGS = {
   sponsorBlockEnabled: true,
@@ -522,39 +524,94 @@ export function mergeHotCues(incoming) {
   return getAllHotCues();
 }
 
-// ── Per-Track Audio Memory ─────────────────────────────────────────────────
+// ── Per-Track Audio Memory & Global DSP Presets ────────────────────────────
+
+export function normalizeEq10Bands(rawBands) {
+  if (!Array.isArray(rawBands) || rawBands.length === 0) {
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  }
+  const clamp = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(-12, Math.min(12, Math.round(n * 10) / 10)) : 0;
+  };
+  if (rawBands.length === 10) {
+    return rawBands.map(clamp);
+  }
+  if (rawBands.length === 5) {
+    // Smoothly map legacy 5-band [60, 230, 910, 3600, 12000] -> 10-band [32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k]
+    const b = rawBands.map(clamp);
+    return [
+      b[0],
+      b[0],
+      Math.round(((b[0] + b[1]) / 2) * 10) / 10,
+      b[1],
+      Math.round(((b[1] + b[2]) / 2) * 10) / 10,
+      b[2],
+      Math.round(((b[2] + b[3]) / 2) * 10) / 10,
+      b[3],
+      Math.round(((b[3] + b[4]) / 2) * 10) / 10,
+      b[4]
+    ];
+  }
+  const out = new Array(10).fill(0);
+  for (let i = 0; i < Math.min(10, rawBands.length); i++) out[i] = clamp(rawBands[i]);
+  return out;
+}
+
+function normalizeDspEntry(settings = {}) {
+  const num = (v, def, min, max, roundTo = 0) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    const clamped = Math.max(min, Math.min(max, n));
+    if (roundTo > 0) return Math.round(clamped * roundTo) / roundTo;
+    return clamped;
+  };
+  return {
+    speed: num(settings.speed, 1.0, 0.5, 2.0, 100),
+    pitchSemitones: num(settings.pitchSemitones, 0, -12, 12, 2),
+    pitchCorrection: typeof settings.pitchCorrection === "boolean" ? settings.pitchCorrection : true,
+    reverbMix: Math.round(num(settings.reverbMix, 0, 0, 100)),
+    reverbDelay: Math.round(num(settings.reverbDelay, 65, 20, 120)),
+    reverbDecay: num(settings.reverbDecay, 0.55, 0.1, 0.9, 100),
+    eqPreset: typeof settings.eqPreset === "string" ? settings.eqPreset : "flat",
+    eqBands: normalizeEq10Bands(settings.eqBands),
+    autoEqProfile: typeof settings.autoEqProfile === "string" ? settings.autoEqProfile : "off",
+    preampDb: num(settings.preampDb, 0, -12, 12, 10),
+    stereoBalance: num(settings.stereoBalance, 0, -1, 1, 100),
+    monoDownmix: Boolean(settings.monoDownmix),
+    stereoWidth: Math.round(num(settings.stereoWidth, 100, 0, 200)),
+    haasWidener: Boolean(settings.haasWidener),
+    subBassBoost: Math.round(num(settings.subBassBoost, 0, 0, 100)),
+    vocalPresence: Math.round(num(settings.vocalPresence, 0, 0, 100)),
+    tubeWarmth: Math.round(num(settings.tubeWarmth, 0, 0, 100)),
+    compressorPunch: Math.round(num(settings.compressorPunch, 0, 0, 100)),
+    crossfeed: Boolean(settings.crossfeed),
+    crossfeedStrength: Math.round(num(settings.crossfeedStrength, 55, 10, 100)),
+    vocalReduction: Boolean(settings.vocalReduction),
+    vocalCutStrength: Math.round(num(settings.vocalCutStrength, 85, 20, 100)),
+    lofiCassette: Boolean(settings.lofiCassette),
+    lofiGrit: Math.round(num(settings.lofiGrit, 55, 10, 100)),
+    orbit8d: Boolean(settings.orbit8d),
+    orbitSpeed: num(settings.orbitSpeed, 0.22, 0.05, 0.6, 100),
+    vibe: typeof settings.vibe === "string" ? settings.vibe : "custom",
+    loudnorm: Boolean(settings.loudnorm),
+    updatedAt: Date.now()
+  };
+}
 
 export function getTrackAudioMemory(trackId) {
   if (!trackId || typeof trackId !== "string") return null;
   const tid = trackId.trim();
   if (!isSafeKey(tid) || !Object.hasOwn(audioMemoryStore, tid)) return null;
-  return audioMemoryStore[tid] || null;
+  const raw = audioMemoryStore[tid];
+  return raw ? normalizeDspEntry(raw) : null;
 }
 
 export function setTrackAudioMemory(trackId, settings) {
   const tid = String(trackId || "").trim();
   if (!isSafeKey(tid)) throw new Error("Invalid trackId");
   if (!settings || typeof settings !== "object") throw new Error("settings object required");
-  const entry = {
-    speed: Number.isFinite(Number(settings.speed)) ? Number(settings.speed) : 1.0,
-    pitchSemitones: Number.isFinite(Number(settings.pitchSemitones)) ? Number(settings.pitchSemitones) : 0,
-    pitchCorrection: typeof settings.pitchCorrection === "boolean" ? settings.pitchCorrection : true,
-    reverbMix: Number.isFinite(Number(settings.reverbMix)) ? Number(settings.reverbMix) : 0,
-    reverbDelay: Number.isFinite(Number(settings.reverbDelay)) ? Number(settings.reverbDelay) : 65,
-    reverbDecay: Number.isFinite(Number(settings.reverbDecay)) ? Number(settings.reverbDecay) : 0.55,
-    eqPreset: typeof settings.eqPreset === "string" ? settings.eqPreset : "flat",
-    eqBands: Array.isArray(settings.eqBands) && settings.eqBands.length === 5
-      ? settings.eqBands.map(v => Number(v) || 0)
-      : [0, 0, 0, 0, 0],
-    autoEqProfile: typeof settings.autoEqProfile === "string" ? settings.autoEqProfile : "off",
-    crossfeed: Boolean(settings.crossfeed),
-    vocalReduction: Boolean(settings.vocalReduction),
-    lofiCassette: Boolean(settings.lofiCassette),
-    orbit8d: Boolean(settings.orbit8d),
-    vibe: typeof settings.vibe === "string" ? settings.vibe : "custom",
-    loudnorm: Boolean(settings.loudnorm),
-    updatedAt: Date.now()
-  };
+  const entry = normalizeDspEntry(settings);
   audioMemoryStore[tid] = entry;
   writeJsonAtomic(AUDIO_MEMORY_PATH, audioMemoryStore);
   return entry;
@@ -566,6 +623,42 @@ export function deleteTrackAudioMemory(trackId) {
   if (Object.hasOwn(audioMemoryStore, tid)) {
     delete audioMemoryStore[tid];
     writeJsonAtomic(AUDIO_MEMORY_PATH, audioMemoryStore);
+    return true;
+  }
+  return false;
+}
+
+export function listDspPresets() {
+  if (!Array.isArray(dspPresetsStore)) dspPresetsStore = [];
+  return dspPresetsStore.map(p => ({ ...p, settings: normalizeDspEntry(p.settings || {}) }));
+}
+
+export function saveDspPreset(name, settings) {
+  const cleanName = String(name || "").trim().slice(0, 40);
+  if (!cleanName) throw new Error("Preset name is required");
+  if (!Array.isArray(dspPresetsStore)) dspPresetsStore = [];
+  const normalized = normalizeDspEntry(settings || {});
+  const existingIdx = dspPresetsStore.findIndex(p => p.name.toLowerCase() === cleanName.toLowerCase());
+  const preset = {
+    id: existingIdx >= 0 ? dspPresetsStore[existingIdx].id : `dsp_${crypto.randomBytes(4).toString("hex")}`,
+    name: cleanName,
+    settings: normalized,
+    updatedAt: Date.now()
+  };
+  if (existingIdx >= 0) dspPresetsStore[existingIdx] = preset;
+  else dspPresetsStore.unshift(preset);
+  if (dspPresetsStore.length > 40) dspPresetsStore = dspPresetsStore.slice(0, 40);
+  writeJsonAtomic(DSP_PRESETS_PATH, dspPresetsStore);
+  return preset;
+}
+
+export function deleteDspPreset(id) {
+  const pid = String(id || "").trim();
+  if (!Array.isArray(dspPresetsStore)) return false;
+  const before = dspPresetsStore.length;
+  dspPresetsStore = dspPresetsStore.filter(p => p.id !== pid);
+  if (dspPresetsStore.length !== before) {
+    writeJsonAtomic(DSP_PRESETS_PATH, dspPresetsStore);
     return true;
   }
   return false;
@@ -675,15 +768,157 @@ export async function getSponsorSegments(videoId) {
   }
 }
 
-// ── Liner Notes & Song Lore (MusicBrainz WS/2 + Wikipedia REST) ────────────
+// ── Keyless Full-Script Lyrics Romanization (Google Translate dt=rm + Cache) ─
+
+const romanizeCache = new Map();
+const ROMANIZE_TTL_MS = 2 * 60 * 60 * 1000;
+const NON_LATIN_SCRIPT_RE = /[\u0370-\u03FF\u0400-\u052F\u0590-\u06FF\u0900-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7A3]/;
+
+async function fetchGoogleRomanizeChunk(chunkText) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6500);
+  try {
+    const body = new URLSearchParams({ q: chunkText }).toString();
+    const res = await fetch(
+      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=rm",
+      {
+        method: "POST",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          Accept: "application/json"
+        },
+        body,
+        signal: ctrl.signal
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
+    // With dt=rm, data[0] contains segments; the source transliteration lives in index 3 (or 2) of the rm item
+    let rom = "";
+    for (const seg of data[0]) {
+      if (Array.isArray(seg)) {
+        if (typeof seg[3] === "string" && seg[3].trim()) {
+          rom += (rom ? "\n" : "") + seg[3];
+        }
+      }
+    }
+    if (!rom) {
+      for (const seg of data[0]) {
+        if (Array.isArray(seg) && typeof seg[2] === "string" && seg[2].trim()) {
+          rom += (rom ? "\n" : "") + seg[2];
+        }
+      }
+    }
+    return rom || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function romanizeLyricsLines(lines = [], trackKey = "") {
+  const input = Array.isArray(lines) ? lines.map(l => String(l ?? "")) : [];
+  if (!input.length) return [];
+
+  const cacheId = trackKey
+    ? `k:${String(trackKey).trim()}:${input.length}`
+    : `h:${crypto.createHash("sha1").update(input.join("\n")).digest("hex").slice(0, 16)}`;
+
+  const hit = romanizeCache.get(cacheId);
+  if (hit && Date.now() < hit.expiresAt && hit.lines.length === input.length) {
+    return hit.lines;
+  }
+
+  const out = new Array(input.length).fill("");
+  const targetIndices = [];
+  for (let i = 0; i < input.length; i++) {
+    if (NON_LATIN_SCRIPT_RE.test(input[i])) {
+      targetIndices.push(i);
+    }
+  }
+  if (!targetIndices.length) return out;
+
+  // Batch into safe chunks (~1000 chars, max 20 lines) to guarantee 1:1 line alignment
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+  for (const idx of targetIndices) {
+    const clean = input[idx].replace(/[\r\n]+/g, " ").trim();
+    if (cur.length >= 20 || (cur.length > 0 && curLen + clean.length + 1 > 1000)) {
+      chunks.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push({ idx, text: clean });
+    curLen += clean.length + 1;
+  }
+  if (cur.length) chunks.push(cur);
+
+  let anyOnline = false;
+  for (const chunk of chunks) {
+    const joined = chunk.map(c => c.text).join("\n");
+    const romBlock = await fetchGoogleRomanizeChunk(joined);
+    if (romBlock) {
+      const split = romBlock.replace(/\r/g, "").split("\n");
+      if (split.length === chunk.length) {
+        anyOnline = true;
+        for (let i = 0; i < chunk.length; i++) {
+          const r = split[i].trim();
+          out[chunk[i].idx] = r && r !== chunk[i].text ? r : "";
+        }
+        continue;
+      }
+      // If line count drifted slightly, retry in tiny sub-chunks of 5 lines
+      for (let s = 0; s < chunk.length; s += 5) {
+        const sub = chunk.slice(s, s + 5);
+        const subRom = await fetchGoogleRomanizeChunk(sub.map(c => c.text).join("\n"));
+        if (subRom) {
+          const subSplit = subRom.replace(/\r/g, "").split("\n");
+          if (subSplit.length === sub.length) {
+            anyOnline = true;
+            for (let j = 0; j < sub.length; j++) {
+              const r = subSplit[j].trim();
+              out[sub[j].idx] = r && r !== sub[j].text ? r : "";
+            }
+          } else {
+            for (const item of sub) {
+              const one = await fetchGoogleRomanizeChunk(item.text);
+              if (one) {
+                anyOnline = true;
+                const r = one.replace(/\s+/g, " ").trim();
+                out[item.idx] = r && r !== item.text ? r : "";
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (anyOnline) {
+    if (romanizeCache.size > 200) {
+      const oldest = romanizeCache.keys().next().value;
+      if (oldest !== undefined) romanizeCache.delete(oldest);
+    }
+    romanizeCache.set(cacheId, { lines: out, expiresAt: Date.now() + ROMANIZE_TTL_MS });
+  }
+  return out;
+}
+
+// ── Liner Notes & Song Lore (MusicBrainz WS/2 + Validated Wikipedia REST) ──
+
+const LORE_SCHEMA_VERSION = 2;
 
 function cleanLoreTitle(raw) {
   let s = String(raw || "").trim();
   s = s.replace(/\s*\|.*$/, "");
-  s = s.replace(/【[^】]*】/g, " ").replace(/『[^』]*』/g, " ").replace(/「([^」]*)」/g, " $1 ");
-  s = s.replace(/[\(\[](?:[^)\]]*?\b(?:official|video|music video|mv|m\/v|audio|lyric(?:s)?|visualizer|hd|4k|hq|live|remaster(?:ed)?|explicit|clean|prod\.?\s*by|sub(?:bed)?|ost|full|ver\.?|version|sped up|slowed|reverb|nightcore)\b[^)\]]*)[\)\]]/gi, " ");
+  s = s.replace(/【[^】]*】/g, " ").replace(/『([^』]*)』/g, " $1 ").replace(/「([^」]*)」/g, " $1 ");
+  s = s.replace(/[\(\[（](?:[^)\]）]*?\b(?:official|video|music video|mv|m\/v|audio|lyric(?:s)?|visualizer|hd|4k|hq|live|remaster(?:ed)?|explicit|clean|prod\.?\s*by|sub(?:bed)?|ost|full|ver\.?|version|sped up|slowed|reverb|nightcore|pv|cm|tv\s*size)\b[^)\]）]*)[\)\]）]/gi, " ");
   s = s.replace(/\s*[\(\[]?\b(?:ft\.?|feat\.?|featuring)\b[^)\]]*[\)\]]?/gi, " ");
-  s = s.replace(/[\(\[\{]\s*[\)\]\}]/g, " ");
+  s = s.replace(/[\(\[\{（]\s*[\)\]\}）]/g, " ");
   s = s.replace(/["""'']/g, "");
   return s.replace(/\s{2,}/g, " ").trim();
 }
@@ -691,13 +926,141 @@ function cleanLoreTitle(raw) {
 function cleanLoreArtist(raw) {
   let s = String(raw || "").trim();
   s = s.replace(/\s*-\s*Topic$/i, "").replace(/VEVO$/i, "");
-  s = s.replace(/\b(Official|Music|Channel|Records|Recordings|TV|Lyrics)\b/gi, "");
+  s = s.replace(/\b(Official|Music|Channel|Records|Recordings|TV|Lyrics|YouTube)\b/gi, "");
   s = s.replace(/\s{2,}/g, " ").trim();
-  if (/^(7clouds|nocopyrightsounds|ncs|trap nation|proximity|mrsuicidesheep|nightcore|chill nation|unique vibes)$/i.test(s)) {
+  if (/^(7clouds|nocopyrightsounds|ncs|trap nation|proximity|mrsuicidesheep|nightcore|chill nation|unique vibes|local file|unknown artist)$/i.test(s)) {
     return "";
   }
   return s;
 }
+
+function normLoreStr(s) {
+  return String(s || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function compactLoreStr(s) {
+  return normLoreStr(s).replace(/\s+/g, "");
+}
+
+function loreSimilarity(a, b) {
+  const ca = compactLoreStr(a);
+  const cb = compactLoreStr(b);
+  if (!ca || !cb) return 0;
+  if (ca === cb) return 100;
+  if (ca.length >= 2 && cb.length >= 2) {
+    if (cb.includes(ca)) return Math.round(72 + (ca.length / cb.length) * 24);
+    if (ca.includes(cb)) return Math.round(68 + (cb.length / ca.length) * 24);
+  }
+  // Token overlap (for Latin/space-separated) + bigram Dice (for CJK/Japanese/Korean)
+  const ta = new Set(normLoreStr(a).split(" ").filter(Boolean));
+  const tb = new Set(normLoreStr(b).split(" ").filter(Boolean));
+  let tokHit = 0;
+  for (const w of ta) if (tb.has(w)) tokHit++;
+  const tokScore = ta.size && tb.size ? (2 * tokHit) / (ta.size + tb.size) * 85 : 0;
+
+  let bigramScore = 0;
+  if (ca.length >= 2 && cb.length >= 2) {
+    const ba = new Set();
+    const bb = new Set();
+    for (let i = 0; i < ca.length - 1; i++) ba.add(ca.slice(i, i + 2));
+    for (let i = 0; i < cb.length - 1; i++) bb.add(cb.slice(i, i + 2));
+    let bh = 0;
+    for (const g of ba) if (bb.has(g)) bh++;
+    bigramScore = (2 * bh) / (ba.size + bb.size) * 85;
+  }
+  return Math.round(Math.max(tokScore, bigramScore));
+}
+
+function extractLoreCandidates(rawTitle, rawArtist) {
+  const cleanedTitle = cleanLoreTitle(rawTitle);
+  const cleanedUploader = cleanLoreArtist(rawArtist);
+  const uploaderParts = cleanedUploader
+    .split(/\s*[\/,&×・]\s*/g)
+    .map(p => cleanLoreArtist(p))
+    .filter(Boolean);
+
+  const artistCandidates = [];
+  const titleCandidates = [];
+  const pushUnique = (arr, val) => {
+    const v = String(val || "").trim();
+    if (v && !arr.some(x => x.toLowerCase() === v.toLowerCase())) arr.push(v);
+  };
+
+  // Detect "Artist - Track" embedded inside YouTube title (very common on official MVs like "ヨルシカ - 千鳥")
+  const dashMatch = cleanedTitle.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dashMatch) {
+    const left = cleanLoreArtist(dashMatch[1]);
+    const right = dashMatch[2].trim();
+    if (left) pushUnique(artistCandidates, left);
+    if (right) pushUnique(titleCandidates, right);
+  }
+
+  // Detect "Track / Artist" pattern (common on Japanese uploads)
+  const slashMatch = !dashMatch && cleanedTitle.match(/^(.+?)\s*\/\s*(.+)$/);
+  if (slashMatch) {
+    const left = slashMatch[1].trim();
+    const right = cleanLoreArtist(slashMatch[2]);
+    if (left) pushUnique(titleCandidates, left);
+    if (right) pushUnique(artistCandidates, right);
+  }
+
+  for (const part of uploaderParts) pushUnique(artistCandidates, part);
+  if (cleanedUploader) pushUnique(artistCandidates, cleanedUploader);
+  pushUnique(titleCandidates, cleanedTitle);
+
+  return {
+    primaryTitle: titleCandidates[0] || rawTitle,
+    primaryArtist: artistCandidates[0] || cleanedUploader || "",
+    titleCandidates: titleCandidates.slice(0, 3),
+    artistCandidates: artistCandidates.slice(0, 4)
+  };
+}
+
+function scoreMbRecording(rec, targetTitle, artistCandidates, rawTitleLower) {
+  const recTitle = String(rec?.title || "");
+  const titleScore = loreSimilarity(targetTitle, recTitle);
+  if (titleScore < 50) return -1;
+
+  const credits = Array.isArray(rec["artist-credit"]) ? rec["artist-credit"] : [];
+  const recArtists = [];
+  for (const c of credits) {
+    if (c?.name) recArtists.push(c.name);
+    if (c?.artist?.name) recArtists.push(c.artist.name);
+    if (c?.artist?.["sort-name"]) recArtists.push(c.artist["sort-name"]);
+    if (Array.isArray(c?.artist?.aliases)) {
+      for (const al of c.artist.aliases) if (al?.name) recArtists.push(al.name);
+    }
+  }
+
+  let artistScore = 0;
+  if (artistCandidates.length > 0 && recArtists.length > 0) {
+    for (const ac of artistCandidates) {
+      for (const ra of recArtists) {
+        artistScore = Math.max(artistScore, loreSimilarity(ac, ra));
+      }
+    }
+    if (artistScore < 42) return -1; // Reject completely wrong artist!
+  }
+
+  // Penalize remixes/covers/karaoke/live/instrumental unless user's title actually asked for it
+  const variantWords = ["remix", "cover", "karaoke", "instrumental", "live", "nightcore", "sped up", "slowed", "piano ver", "8-bit", "acoustic"];
+  const recLower = recTitle.toLowerCase();
+  let penalty = 0;
+  for (const vw of variantWords) {
+    if (recLower.includes(vw) && !rawTitleLower.includes(vw)) {
+      penalty += 45;
+    }
+  }
+  const mbScore = Number(rec.score) || 0;
+  const hasOfficialRelease = Array.isArray(rec.releases) && rec.releases.some(r => r.status === "Official");
+  return titleScore * 1.35 + artistScore * 1.15 + mbScore * 0.2 + (hasOfficialRelease ? 12 : 0) - penalty;
+}
+
+const MUSIC_WIKI_RE = /\b(song|single|album|ep|band|musician|singer|songwriter|vocalist|rapper|composer|producer|dj|duo|trio|group|record|music|musical|rock|pop|hip[- ]hop|jazz|electronic|anime|soundtrack|discography|label|released|debut|studio|track|vocaloid)\b/i;
 
 async function fetchJsonWithTimeout(url, ms = 5500) {
   const ctrl = new AbortController();
@@ -716,16 +1079,49 @@ async function fetchJsonWithTimeout(url, ms = 5500) {
   }
 }
 
-async function fetchWikiSummary(queryTitle) {
+async function fetchWikiSummary(queryTitle, { mustBeMusic = true, expectedNames = [], lang = "en" } = {}) {
   if (!queryTitle || queryTitle.length < 2) return null;
   const slug = encodeURIComponent(queryTitle.trim().replace(/\s+/g, "_"));
-  const data = await fetchJsonWithTimeout(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, 5000);
+  const data = await fetchJsonWithTimeout(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, 5000);
   if (!data || data.type === "disambiguation" || !data.extract || data.extract.length < 40) return null;
+
+  const extract = String(data.extract);
+  const desc = String(data.description || "");
+  const combined = `${data.title || ""} ${desc} ${extract}`;
+
+  if (mustBeMusic && lang === "en" && !MUSIC_WIKI_RE.test(combined)) {
+    return null;
+  }
+  if (expectedNames.length > 0 && lang === "en") {
+    const lower = combined.toLowerCase();
+    const matched = expectedNames.some(n => {
+      const clean = String(n || "").trim().toLowerCase();
+      return clean.length >= 2 && lower.includes(clean);
+    });
+    if (!matched && !MUSIC_WIKI_RE.test(desc)) return null;
+  }
+
   return {
-    summary: data.extract,
-    wikiUrl: data.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${slug}`,
+    title: data.title || queryTitle,
+    summary: extract,
+    wikiUrl: data.content_urls?.desktop?.page || `https://${lang}.wikipedia.org/wiki/${slug}`,
     thumbnail: data.thumbnail?.source || null
   };
+}
+
+async function searchWikiMusicPage(query, expectedNames = []) {
+  if (!query || query.trim().length < 2) return null;
+  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=4&format=json`;
+  const data = await fetchJsonWithTimeout(url, 5000);
+  const hits = data?.query?.search;
+  if (!Array.isArray(hits) || !hits.length) return null;
+  for (const h of hits) {
+    const snippet = `${h.title || ""} ${h.snippet || ""}`;
+    if (!MUSIC_WIKI_RE.test(snippet)) continue;
+    const summary = await fetchWikiSummary(h.title, { mustBeMusic: true, expectedNames });
+    if (summary) return summary;
+  }
+  return null;
 }
 
 export async function getSongLore({ id = "", title = "", artist = "", force = false } = {}) {
@@ -733,63 +1129,77 @@ export async function getSongLore({ id = "", title = "", artist = "", force = fa
   const rawArtist = String(artist || "").trim();
   if (!rawTitle && !rawArtist) throw new Error("title or artist is required");
 
-  let parsedArtist = cleanLoreArtist(rawArtist);
-  let parsedTitle = cleanLoreTitle(rawTitle);
-
-  const dashMatch = parsedTitle.match(/^(.+?)\s+[-–—]\s+(.+)$/);
-  if (dashMatch) {
-    if (!parsedArtist) parsedArtist = cleanLoreArtist(dashMatch[1]);
-    parsedTitle = dashMatch[2].trim();
-  }
+  const { primaryTitle, primaryArtist, titleCandidates, artistCandidates } = extractLoreCandidates(rawTitle, rawArtist);
+  const rawTitleLower = rawTitle.toLowerCase();
 
   const cacheKey = id
     ? `id:${String(id).trim()}`
-    : `ta:${parsedArtist.toLowerCase()}::${parsedTitle.toLowerCase()}`;
+    : `ta:${primaryArtist.toLowerCase()}::${primaryTitle.toLowerCase()}`;
 
   if (!force && isSafeKey(cacheKey) && Object.hasOwn(loreCacheStore, cacheKey)) {
-    return loreCacheStore[cacheKey];
+    const cached = loreCacheStore[cacheKey];
+    if (cached && cached.schemaVersion === LORE_SCHEMA_VERSION) {
+      return cached;
+    }
   }
 
   const result = {
-    title: parsedTitle || rawTitle,
-    artist: parsedArtist || rawArtist,
+    schemaVersion: LORE_SCHEMA_VERSION,
+    title: primaryTitle || rawTitle,
+    artist: primaryArtist || rawArtist,
+    artistEn: null,
     album: null,
     year: null,
     label: null,
     country: null,
     tags: [],
     summary: null,
+    summaryScope: null,
     wikiUrl: null,
     thumbnail: null,
     cachedAt: Date.now()
   };
 
-  // 1. MusicBrainz WS/2 Recording Lookup
+  // 1. MusicBrainz WS/2 Recording Lookup with strict title + artist validation
   const mbQueries = [];
-  if (parsedArtist && parsedTitle) {
-    mbQueries.push(`recording:"${parsedTitle.replace(/"/g, "")}" AND artist:"${parsedArtist.replace(/"/g, "")}"`);
-    mbQueries.push(`${parsedTitle} ${parsedArtist}`);
-  } else if (parsedTitle) {
-    mbQueries.push(`recording:"${parsedTitle.replace(/"/g, "")}"`);
-    mbQueries.push(parsedTitle);
+  if (primaryArtist && primaryTitle) {
+    mbQueries.push(`recording:"${primaryTitle.replace(/"/g, "")}" AND artist:"${primaryArtist.replace(/"/g, "")}"`);
+    if (artistCandidates[1]) {
+      mbQueries.push(`recording:"${primaryTitle.replace(/"/g, "")}" AND artist:"${artistCandidates[1].replace(/"/g, "")}"`);
+    }
+  } else if (primaryTitle) {
+    mbQueries.push(`recording:"${primaryTitle.replace(/"/g, "")}"`);
   }
 
-  let recording = null;
+  let bestRecording = null;
+  let bestRecScore = -1;
   for (const q of mbQueries) {
-    const mbUrl = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(q)}&limit=3&fmt=json`;
+    const mbUrl = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(q)}&limit=10&fmt=json`;
     const data = await fetchJsonWithTimeout(mbUrl, 6000);
-    if (data && Array.isArray(data.recordings) && data.recordings.length > 0) {
-      recording = data.recordings[0];
-      break;
+    if (data && Array.isArray(data.recordings)) {
+      for (const rec of data.recordings) {
+        const sc = scoreMbRecording(rec, primaryTitle, artistCandidates, rawTitleLower);
+        if (sc > bestRecScore) {
+          bestRecScore = sc;
+          bestRecording = rec;
+        }
+      }
+      if (bestRecording && bestRecScore >= 165) break;
     }
   }
 
-  if (recording) {
-    if (recording.title) result.title = recording.title;
-    const credit = Array.isArray(recording["artist-credit"]) && recording["artist-credit"][0];
+  let matchedArtistMbid = null;
+  if (bestRecording && bestRecScore >= 115) {
+    if (bestRecording.title) result.title = bestRecording.title;
+    const credit = Array.isArray(bestRecording["artist-credit"]) && bestRecording["artist-credit"][0];
     if (credit?.name) result.artist = credit.name;
-    const releases = Array.isArray(recording.releases) ? recording.releases : [];
-    const primaryRel = releases.find(r => r.date && r.title) || releases[0];
+    if (credit?.artist?.id) matchedArtistMbid = credit.artist.id;
+
+    const releases = Array.isArray(bestRecording.releases) ? bestRecording.releases : [];
+    const primaryRel =
+      releases.find(r => r.status === "Official" && r.date && r.title) ||
+      releases.find(r => r.date && r.title) ||
+      releases[0];
     if (primaryRel) {
       result.album = primaryRel.title || null;
       if (primaryRel.date) {
@@ -801,12 +1211,12 @@ export async function getSongLore({ id = "", title = "", artist = "", force = fa
         result.label = primaryRel["label-info"][0].label.name;
       }
     }
-    if (!result.year && recording["first-release-date"]) {
-      const ym = String(recording["first-release-date"]).match(/^(\d{4})/);
+    if (!result.year && bestRecording["first-release-date"]) {
+      const ym = String(bestRecording["first-release-date"]).match(/^(\d{4})/);
       if (ym) result.year = ym[1];
     }
-    if (Array.isArray(recording.tags)) {
-      result.tags = recording.tags
+    if (Array.isArray(bestRecording.tags)) {
+      result.tags = bestRecording.tags
         .sort((a, b) => (b.count || 0) - (a.count || 0))
         .slice(0, 6)
         .map(t => t.name)
@@ -814,29 +1224,128 @@ export async function getSongLore({ id = "", title = "", artist = "", force = fa
     }
   }
 
-  // 2. Wikipedia REST Summary (try song first, then artist)
-  const wikiCandidates = [];
-  if (result.title && result.artist) {
-    wikiCandidates.push(`${result.title} (song)`);
-    wikiCandidates.push(`${result.title} (${result.artist} song)`);
-  }
-  if (result.artist) {
-    wikiCandidates.push(result.artist);
-    wikiCandidates.push(`${result.artist} (musician)`);
-    wikiCandidates.push(`${result.artist} (band)`);
-  }
-  if (result.album && result.album !== result.title) {
-    wikiCandidates.push(`${result.album} (album)`);
+  // 2. MusicBrainz Artist lookup (resolves English/Latin alias e.g. "ヨルシカ" -> "Yorushika", country & genre tags!)
+  const artistLookupNames = [];
+  if (result.artist) artistLookupNames.push(result.artist);
+  for (const ac of artistCandidates) {
+    if (!artistLookupNames.some(x => x.toLowerCase() === ac.toLowerCase())) artistLookupNames.push(ac);
   }
 
-  for (const cand of wikiCandidates.slice(0, 4)) {
-    const wiki = await fetchWikiSummary(cand);
-    if (wiki) {
-      result.summary = wiki.summary;
-      result.wikiUrl = wiki.wikiUrl;
-      result.thumbnail = wiki.thumbnail;
+  let mbArtistObj = null;
+  if (matchedArtistMbid) {
+    mbArtistObj = await fetchJsonWithTimeout(
+      `https://musicbrainz.org/ws/2/artist/${encodeURIComponent(matchedArtistMbid)}?inc=aliases+tags&fmt=json`,
+      5500
+    );
+  } else if (artistLookupNames[0]) {
+    const aq = `artist:"${artistLookupNames[0].replace(/"/g, "")}"`;
+    const aData = await fetchJsonWithTimeout(
+      `https://musicbrainz.org/ws/2/artist/?query=${encodeURIComponent(aq)}&limit=5&fmt=json`,
+      5500
+    );
+    if (aData && Array.isArray(aData.artists)) {
+      let bestA = null;
+      let bestAScore = -1;
+      for (const a of aData.artists) {
+        let sc = loreSimilarity(artistLookupNames[0], a.name || "");
+        if (Array.isArray(a.aliases)) {
+          for (const al of a.aliases) sc = Math.max(sc, loreSimilarity(artistLookupNames[0], al.name || ""));
+        }
+        if (sc >= 75 && sc > bestAScore) {
+          bestAScore = sc;
+          bestA = a;
+        }
+      }
+      mbArtistObj = bestA;
+    }
+  }
+
+  const artistWikiNames = [];
+  if (mbArtistObj) {
+    if (!result.country && mbArtistObj.country) result.country = mbArtistObj.country;
+    if (!result.tags.length && Array.isArray(mbArtistObj.tags)) {
+      result.tags = mbArtistObj.tags
+        .sort((a, b) => (b.count || 0) - (a.count || 0))
+        .slice(0, 6)
+        .map(t => t.name)
+        .filter(Boolean);
+    }
+    const aliases = Array.isArray(mbArtistObj.aliases) ? mbArtistObj.aliases : [];
+    const enAlias =
+      aliases.find(a => a.locale === "en" && a.primary && a.name) ||
+      aliases.find(a => a.locale === "en" && a.name) ||
+      aliases.find(a => /^[A-Za-z0-9\s.'&-]{2,}$/.test(a.name || ""));
+    if (enAlias?.name) {
+      result.artistEn = enAlias.name;
+      artistWikiNames.push(enAlias.name);
+    }
+    if (mbArtistObj.name && !artistWikiNames.includes(mbArtistObj.name)) {
+      artistWikiNames.push(mbArtistObj.name);
+    }
+  }
+  for (const n of artistLookupNames) {
+    if (n && !artistWikiNames.includes(n)) artistWikiNames.push(n);
+  }
+
+  // 3. Validated Wikipedia REST Summary (Song first -> Artist -> Album, strictly verified as music!)
+  const expectedArtistNames = [...artistWikiNames, result.artist, result.artistEn].filter(Boolean);
+  let wikiHit = null;
+  let scope = null;
+
+  // 3a. Song-specific pages
+  const songWikiCandidates = [];
+  for (const aName of artistWikiNames.slice(0, 2)) {
+    songWikiCandidates.push(`${result.title} (${aName} song)`);
+  }
+  songWikiCandidates.push(`${result.title} (song)`);
+  for (const cand of songWikiCandidates) {
+    const hit = await fetchWikiSummary(cand, { mustBeMusic: true, expectedNames: expectedArtistNames });
+    if (hit) {
+      wikiHit = hit;
+      scope = "track";
       break;
     }
+  }
+
+  // 3b. Verified Artist pages (prefer English alias e.g. "Yorushika")
+  if (!wikiHit) {
+    const artistWikiCandidates = [];
+    for (const aName of artistWikiNames.slice(0, 2)) {
+      artistWikiCandidates.push(`${aName} (band)`);
+      artistWikiCandidates.push(`${aName} (musician)`);
+      artistWikiCandidates.push(`${aName} (singer)`);
+      artistWikiCandidates.push(aName);
+    }
+    for (const cand of artistWikiCandidates) {
+      const hit = await fetchWikiSummary(cand, { mustBeMusic: true, expectedNames: expectedArtistNames });
+      if (hit) {
+        wikiHit = hit;
+        scope = "artist";
+        break;
+      }
+    }
+  }
+
+  // 3c. Wikipedia Search API fallback for non-English artists / songs (strictly music-validated)
+  if (!wikiHit && artistWikiNames[0]) {
+    wikiHit = await searchWikiMusicPage(`"${artistWikiNames[0]}" band OR singer OR musician`, expectedArtistNames);
+    if (wikiHit) scope = "artist";
+  }
+
+  // 3d. Album fallback
+  if (!wikiHit && result.album && result.album !== result.title) {
+    const hit = await fetchWikiSummary(`${result.album} (album)`, { mustBeMusic: true, expectedNames: expectedArtistNames });
+    if (hit) {
+      wikiHit = hit;
+      scope = "album";
+    }
+  }
+
+  if (wikiHit) {
+    result.summary = wikiHit.summary;
+    result.summaryScope = scope;
+    result.wikiUrl = wikiHit.wikiUrl;
+    result.thumbnail = wikiHit.thumbnail;
   }
 
   const hasMeaningfulLore = Boolean(
@@ -1009,10 +1518,17 @@ export function buildSmartMixes(history = [], favorites = [], playlists = []) {
   ];
 }
 
-export function pickVaultDiggerOrder(tracks = [], history = []) {
+export function pickVaultDiggerOrder(tracks = [], history = [], opts = {}) {
   if (!Array.isArray(tracks) || tracks.length <= 1) return [...(tracks || [])];
 
   const now = Date.now();
+  const recentSet = new Set(
+    (Array.isArray(opts.recentKeys) ? opts.recentKeys : [])
+      .map(k => String(k || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const excludeKey = opts.excludeKey ? String(opts.excludeKey).trim().toLowerCase() : "";
+
   const playStats = new Map();
   for (const h of Array.isArray(history) ? history : []) {
     if (!h) continue;
@@ -1028,38 +1544,60 @@ export function pickVaultDiggerOrder(tracks = [], history = []) {
     }
   }
 
-  const pool = tracks.map(t => {
+  // Deduplicate by track ID & cleaned title so the same song cannot play twice in one shuffle pass
+  const seenKeys = new Set();
+  const deduped = [];
+  for (const t of tracks) {
+    if (!t) continue;
+    const idKey = (t.id && String(t.id).trim().toLowerCase()) || "";
+    const titleKey = compactLoreStr(cleanLoreTitle(t.title || ""));
+    if (excludeKey && (idKey === excludeKey || titleKey === excludeKey)) continue;
+    if ((idKey && seenKeys.has(`id:${idKey}`)) || (titleKey && seenKeys.has(`t:${titleKey}`))) continue;
+    if (idKey) seenKeys.add(`id:${idKey}`);
+    if (titleKey) seenKeys.add(`t:${titleKey}`);
+    deduped.push(t);
+  }
+  if (deduped.length <= 1) return deduped;
+
+  const pool = deduped.map(t => {
     const key = (t?.id && String(t.id).trim()) || String(t?.title || "").trim().toLowerCase();
     const st = playStats.get(key);
     const count = st ? st.count : 0;
-    const hoursAgo = st && st.lastPlayed > 0 ? Math.max(0.1, (now - st.lastPlayed) / 3600000) : 720;
+    const hoursAgo = st && st.lastPlayed > 0 ? Math.max(0.05, (now - st.lastPlayed) / 3600000) : 720;
     // Higher weight for less-played & older-played tracks (digs into the vault!)
-    const recencyFactor = Math.min(3.5, Math.log2(1 + hoursAgo) / 3 + 0.4);
-    const freqFactor = 1 / (1 + count * 0.55);
-    const weight = Math.max(0.05, recencyFactor * freqFactor);
-    return { track: t, artist: normArtistKey(t?.uploader), weight };
+    const recencyFactor = Math.min(3.8, Math.log2(1 + hoursAgo) / 2.8 + 0.35);
+    const freqFactor = 1 / (1 + count * 0.65);
+    const normTitle = compactLoreStr(cleanLoreTitle(t?.title || ""));
+    const isRecentlyPlayed = recentSet.has(key.toLowerCase()) || (normTitle && recentSet.has(normTitle));
+    const recentPenalty = isRecentlyPlayed ? 0.03 : 1.0;
+    const weight = Math.max(0.01, recencyFactor * freqFactor * recentPenalty);
+    return { track: t, artist: normArtistKey(t?.uploader), weight, isRecentlyPlayed };
   });
 
   const ordered = [];
-  let lastArtist = null;
+  let lastArtist = opts.lastArtist ? normArtistKey(opts.lastArtist) : null;
   const remaining = [...pool];
 
   while (remaining.length > 0) {
+    // Prefer tracks NOT recently played in this session until all fresh tracks are exhausted
+    const freshRemaining = remaining.filter(x => !x.isRecentlyPlayed);
+    const activePool = freshRemaining.length > 0 ? freshRemaining : remaining;
+
     // Strictly prefer different artist than previous track whenever possible
     const nonRepeat = lastArtist
-      ? remaining.filter(x => x.artist !== lastArtist)
-      : remaining;
-    let candidates = nonRepeat.length > 0 ? nonRepeat : remaining;
+      ? activePool.filter(x => x.artist !== lastArtist)
+      : activePool;
+    let candidates = nonRepeat.length > 0 ? nonRepeat : activePool;
 
-    // Majority lookahead: if any artist (other than lastArtist) holds >50% of remaining tracks,
+    // Majority lookahead: if any artist (other than lastArtist) holds >50% of activePool,
     // pick from that artist now to guarantee 0% back-to-back collisions whenever mathematically possible.
     if (candidates.length > 1) {
       const counts = new Map();
       let forcedArtist = null;
-      for (const item of remaining) {
+      for (const item of activePool) {
         const nextCount = (counts.get(item.artist) || 0) + 1;
         counts.set(item.artist, nextCount);
-        if (item.artist !== lastArtist && nextCount * 2 > remaining.length) {
+        if (item.artist !== lastArtist && nextCount * 2 > activePool.length) {
           forcedArtist = item.artist;
         }
       }
@@ -1305,26 +1843,60 @@ export function getLocalFileMeta(trackId) {
   return null;
 }
 
+function collectAudioFilesInFolder(folderPath, maxFiles = 400) {
+  const foundFiles = [];
+  const walk = (dir, depth = 0) => {
+    if (depth > 6 || foundFiles.length >= maxFiles) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (foundFiles.length >= maxFiles) break;
+      const full = path.join(dir, ent.name);
+      let isDir = ent.isDirectory();
+      let isFile = ent.isFile();
+      if (ent.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(full);
+          isDir = st.isDirectory();
+          isFile = st.isFile();
+        } catch { continue; }
+      }
+      if (isDir) {
+        if (!ent.name.startsWith(".")) walk(full, depth + 1);
+      } else if (isFile) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (LOCAL_AUDIO_EXTS.has(ext)) foundFiles.push(full);
+      }
+    }
+  };
+  walk(folderPath, 0);
+  return foundFiles;
+}
+
 export function addLocalFiles(inputPaths = []) {
   const paths = Array.isArray(inputPaths) ? inputPaths : [inputPaths];
   const byId = new Map(localLibraryStore.map(x => [x.id, x]));
   const added = [];
+  const filesToProbe = [];
 
   for (const raw of paths) {
     if (!raw || typeof raw !== "string") continue;
-    const resolved = path.resolve(raw.trim().replace(/^["']|["']$/g, ""));
+    const cleaned = raw.trim().replace(/^["']|["']$/g, "");
+    if (!cleaned) continue;
+    const resolved = path.resolve(cleaned);
     if (!fs.existsSync(resolved)) continue;
     let stat;
     try { stat = fs.statSync(resolved); } catch { continue; }
     if (stat.isDirectory()) {
-      const scanned = scanLocalFolder(resolved);
-      added.push(...scanned);
-      continue;
+      filesToProbe.push(...collectAudioFilesInFolder(resolved, 400));
+    } else if (stat.isFile()) {
+      const ext = path.extname(resolved).toLowerCase();
+      if (LOCAL_AUDIO_EXTS.has(ext)) filesToProbe.push(resolved);
     }
-    if (!stat.isFile()) continue;
-    const ext = path.extname(resolved).toLowerCase();
-    if (!LOCAL_AUDIO_EXTS.has(ext)) continue;
-    const meta = probeLocalAudioFile(resolved);
+  }
+
+  for (const fp of filesToProbe) {
+    const meta = probeLocalAudioFile(fp);
     if (!byId.has(meta.id)) {
       byId.set(meta.id, meta);
       added.push(meta);
@@ -1339,29 +1911,13 @@ export function addLocalFiles(inputPaths = []) {
 }
 
 export function scanLocalFolder(folderPath, maxFiles = 400) {
-  const root = path.resolve(String(folderPath || "").trim().replace(/^["']|["']$/g, ""));
+  const cleaned = String(folderPath || "").trim().replace(/^["']|["']$/g, "");
+  const root = path.resolve(cleaned);
   if (!fs.existsSync(root)) throw new Error("Folder not found");
   const stat = fs.statSync(root);
   if (!stat.isDirectory()) return addLocalFiles([root]);
 
-  const foundFiles = [];
-  const walk = (dir, depth = 0) => {
-    if (depth > 5 || foundFiles.length >= maxFiles) return;
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const ent of entries) {
-      if (foundFiles.length >= maxFiles) break;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (!ent.name.startsWith(".")) walk(full, depth + 1);
-      } else if (ent.isFile()) {
-        const ext = path.extname(ent.name).toLowerCase();
-        if (LOCAL_AUDIO_EXTS.has(ext)) foundFiles.push(full);
-      }
-    }
-  };
-  walk(root, 0);
-
+  const foundFiles = collectAudioFilesInFolder(root, maxFiles);
   const byId = new Map(localLibraryStore.map(x => [x.id, x]));
   const added = [];
   for (const fp of foundFiles) {
