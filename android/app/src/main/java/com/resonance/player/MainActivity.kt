@@ -47,6 +47,7 @@ import kotlin.math.min
 class MainActivity : AppCompatActivity() {
 
     private lateinit var store: LocalStore
+    private lateinit var featureStore: FeatureStore
     private var lastFrameNanos = 0L
     private var choreographerRunning = false
     private val emptyVizFrame = VizFrame()
@@ -54,6 +55,23 @@ class MainActivity : AppCompatActivity() {
     private var lyricsJob: Job? = null
     private var similarJob: Job? = null
     private var homeMixJob: Job? = null
+    private var sponsorJob: Job? = null
+
+    // Zero-Gemini Studio runtime state
+    private var currentSponsorSegments: List<SponsorSegment> = emptyList()
+    private val skippedSegmentUuids = mutableSetOf<String>()
+    private var highlightsReelActive = false
+    private var reelTrackStartedPosMs = 0L
+    private var reelSoughtForTrackId: String? = null
+    private var crossfadeTriggeredForTrackId: String? = null
+    private var pendingCrossfadeFadeIn = false
+    private var crossfadeFadeInStartedAt = 0L
+    private var scrobbledTrackId: String? = null
+    private var sonicSavedTrackId: String? = null
+    private var pendingSeekAfterLoadMs = 0L
+    private var pendingHandoffDsp: AudioDspSettings? = null
+    private val recentShuffleIds = mutableListOf<String>()
+    private var lastPeriodicCheckMs = 0L
 
     // Playback state
     private val queue = mutableListOf<Track>()
@@ -131,6 +149,19 @@ class MainActivity : AppCompatActivity() {
 
     private val importFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) handleImportedFileUri(uri, pendingImportMode)
+    }
+
+    private val importLocalAudioLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            toast("Importing ${uris.size} audio file(s)...")
+            lifecycleScope.launch {
+                val added = LocalLibraryManager.importLocalUris(this@MainActivity, uris, featureStore)
+                toast("Imported ${added.size} local track(s)")
+                activeTab = "library"
+                librarySubTab = "local"
+                renderActiveTab()
+            }
+        }
     }
 
     private val exportFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
@@ -236,6 +267,13 @@ class MainActivity : AppCompatActivity() {
             if (npOpen) {
                 nowPlaying.onTick(frame, playing, posMs, durMs, dtSec, trackMatchesExo)
             }
+
+            // Periodic 250ms automation tick (SponsorBlock, Highlights Reel, Crossfade, Scrobble, Sonic Capture)
+            val nowMs = System.currentTimeMillis()
+            if (svc != null && trackMatchesExo && nowMs - lastPeriodicCheckMs >= 250L) {
+                lastPeriodicCheckMs = nowMs
+                runPlaybackAutomationTick(svc, frame, playing, posMs, durMs, nowMs)
+            }
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -256,6 +294,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = LocalStore(this)
+        featureStore = FeatureStore(this)
+        dsp = dsp.copy(perTrackMemory = featureStore.perTrackAudioMemory)
         startService(Intent(this, PlaybackService::class.java))
 
         PlaybackService.onTrackCompleted = {
@@ -384,11 +424,16 @@ class MainActivity : AppCompatActivity() {
             MobileUiKit.attachSpringPress(this, 0.90f)
             setOnClickListener { openSearchOverlay() }
         }
-        val keyTint = if (store.geminiApiKey.isNotBlank()) cAccent else cSub
-        val keyIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.KEY, 20, keyTint, 9).apply {
+        val linkTint = if (featureStore.linkHost.isNotBlank()) cAccent else cText
+        val linkIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.LINK, 21, linkTint, 9).apply {
             background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
             MobileUiKit.attachSpringPress(this, 0.90f)
-            setOnClickListener { showApiKeySheet() }
+            setOnClickListener { openResonanceLinkSheet() }
+        }
+        val hubIconBtn = MobileUiKit.iconView(this, MobileUiKit.Icon.SETTINGS, 20, cSub, 9).apply {
+            background = MobileUiKit.pillDrawable(this@MainActivity, Color.TRANSPARENT)
+            MobileUiKit.attachSpringPress(this, 0.90f)
+            setOnClickListener { openIntegrationsSheet() }
         }
         val themeIconBtn = MobileUiKit.iconView(
             this,
@@ -408,7 +453,8 @@ class MainActivity : AppCompatActivity() {
         topBarView.addView(logoBadge)
         topBarView.addView(brandWordmark)
         topBarView.addView(searchIconBtn)
-        topBarView.addView(keyIconBtn)
+        topBarView.addView(linkIconBtn)
+        topBarView.addView(hubIconBtn)
         topBarView.addView(themeIconBtn)
 
         // ── Main Content Holder ───────────────────────────────────────────
@@ -710,6 +756,80 @@ class MainActivity : AppCompatActivity() {
         override fun onDismissed() {
             syncTrackMetaUI()
         }
+        override fun onOpenAtmosphere() {
+            val engine = PlaybackService.instance?.atmosphereEngine ?: return
+            StudioSheets.showAtmosphereDeckSheet(this@MainActivity, currentSheetTheme(), engine) {
+                nowPlaying.refreshMarkers()
+            }
+        }
+        override fun onOpenHotCues() {
+            val tr = currentTrack ?: return
+            StudioSheets.showHotCuesSheet(
+                ctx = this@MainActivity,
+                theme = currentSheetTheme(),
+                track = tr,
+                currentPosSec = { (PlaybackService.instance?.getExoPlayer()?.currentPosition ?: 0L) / 1000.0 },
+                featureStore = featureStore,
+                isReelActive = highlightsReelActive,
+                onJumpTo = { sec -> PlaybackService.instance?.seekTo((sec * 1000.0).toLong()) },
+                onToggleReel = { toggleHighlightsReel() },
+                onCuesUpdated = { nowPlaying.refreshMarkers() }
+            )
+        }
+        override fun onOpenLinerNotes() {
+            val tr = currentTrack ?: return
+            StudioSheets.showLinerNotesSheet(this@MainActivity, lifecycleScope, currentSheetTheme(), tr, featureStore)
+        }
+        override fun onOpenLyricCard() {
+            val tr = currentTrack ?: return
+            StudioSheets.showLyricCardSheet(
+                ctx = this@MainActivity,
+                scope = lifecycleScope,
+                theme = currentSheetTheme(),
+                track = tr,
+                lyrics = currentLyrics,
+                palette = nowPlaying.getCurrentPalette(),
+                includeRomanization = featureStore.romanizationEnabled,
+                bpm = nowPlaying.getCurrentBpm()
+            )
+        }
+        override fun onApplySonicFlow(mode: String) {
+            if (queue.size <= 2) {
+                toast("Add at least 3 tracks to sequence by Sonic Flow")
+                return
+            }
+            val ordered = SmartMixEngine.sequenceByFlow(
+                tracks = queue.toList(),
+                currentTrack = currentTrack,
+                mode = mode,
+                featuresMap = featureStore.getAllSonicFeatures()
+            )
+            val curId = currentTrack?.id
+            queue.clear()
+            queue.addAll(ordered)
+            if (curId != null) {
+                val idx = queue.indexOfFirst { it.id == curId }
+                if (idx >= 0) queueIndex = idx
+            }
+            val label = when (mode) {
+                "arc" -> "Sonic Arc"
+                "warmup" -> "Warm-Up"
+                "winddown" -> "Wind-Down"
+                else -> "Sonic Neighbors"
+            }
+            toast("Queue sequenced: $label")
+        }
+        override fun onToggleHighlightsReel() = toggleHighlightsReel()
+        override fun isHighlightsReelActive(): Boolean = highlightsReelActive
+        override fun isAtmosphereActive(): Boolean = PlaybackService.instance?.atmosphereEngine?.state?.hasAnyActiveLayer() == true
+        override fun isRomanizationEnabled(): Boolean = featureStore.romanizationEnabled
+        override fun onToggleRomanization(): Boolean {
+            val next = !featureStore.romanizationEnabled
+            featureStore.romanizationEnabled = next
+            return next
+        }
+        override fun getSponsorSegments(): List<SponsorSegment> = currentSponsorSegments
+        override fun getHotCues(): List<CuePoint> = currentTrack?.let { featureStore.getHotCues(it.id) } ?: emptyList()
     }
 
     // ── Tab Router ────────────────────────────────────────────────────────
@@ -1009,6 +1129,81 @@ class MainActivity : AppCompatActivity() {
             if (pages.size > 1) col.addView(dotsRow) else col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(12)) })
         }
 
+        // 2.5 Smart Auto-Mixes Horizontal Row (Forgotten Gems, Late-Night, Heavy Rotation, Fresh Discoveries)
+        val smartMixes = SmartMixEngine.computeAutoMixes(store, featureStore)
+        if (smartMixes.isNotEmpty()) {
+            col.addView(TextView(this).apply {
+                text = "Smart Auto-Mixes"
+                setTextColor(cText)
+                textSize = 19f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(16), dp(2), dp(16), dp(8))
+            })
+            val smartScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+                setPadding(dp(16), 0, dp(16), dp(12))
+            }
+            val smartRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (mix in smartMixes) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = MobileUiKit.cardDrawable(this@MainActivity, cPanel, cBorder, 14)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    layoutParams = LinearLayout.LayoutParams(dp(174), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(10)
+                    }
+                    MobileUiKit.attachSpringPress(this, 0.95f)
+                    setOnClickListener {
+                        playList(mix.tracks, 0)
+                        toast("Playing ${mix.title} (${mix.tracks.size} songs)")
+                    }
+                }
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val thumb = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(cInset)
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                    MobileUiKit.applyRoundedOutline(this, 8)
+                }
+                ImageLoader.load(lifecycleScope, mix.tracks.firstOrNull()?.thumbnail, thumb)
+                topRow.addView(thumb)
+                topRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+                topRow.addView(TextView(this).apply {
+                    text = mix.badge
+                    setTextColor(cAccent)
+                    textSize = 9.5f
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                    background = MobileUiKit.pillDrawable(this@MainActivity, MobileUiKit.withAlpha(cAccent, 26), Color.TRANSPARENT, 999)
+                    setPadding(dp(7), dp(3), dp(7), dp(3))
+                })
+                card.addView(topRow)
+                card.addView(TextView(this).apply {
+                    text = mix.title
+                    setTextColor(cText)
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(10), 0, dp(2))
+                })
+                card.addView(TextView(this).apply {
+                    text = "${mix.tracks.size} tracks · ${mix.subtitle}"
+                    setTextColor(cSub)
+                    textSize = 11f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                smartRow.addView(card)
+            }
+            smartScroll.addView(smartRow)
+            col.addView(smartScroll)
+        }
+
         // 3. "Quick mixes" Section (matching YT Music "Mix lagu" + "Play all"!)
         val mixHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1145,14 +1340,20 @@ class MainActivity : AppCompatActivity() {
 
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // Segmented switch: Favorites | Playlists
+        // Segmented switch: Favorites | Playlists | Local & Offline
+        val segScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(16), dp(8), dp(16), dp(10))
+        }
         val segRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(10))
         }
         val favs = store.getFavorites()
         val playlists = store.getPlaylists()
+        val localTracks = featureStore.getLocalTracks()
+        val offlineIds = LocalLibraryManager.listOfflineIds(this)
 
         segRow.addView(pillTabButton("Favorites (${favs.size})", librarySubTab == "favorites") {
             librarySubTab = "favorites"
@@ -1163,15 +1364,28 @@ class MainActivity : AppCompatActivity() {
             librarySubTab = "playlists"
             renderActiveTab()
         })
-        segRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        segRow.addView(spaceX(8))
+        segRow.addView(pillTabButton("Local & Offline (${localTracks.size + offlineIds.size})", librarySubTab == "local") {
+            librarySubTab = "local"
+            renderActiveTab()
+        })
+        segRow.addView(spaceX(8))
         if (librarySubTab == "favorites" && favs.isNotEmpty()) {
             segRow.addView(accentPill("Play all") { playList(favs, 0) })
         } else if (librarySubTab == "playlists") {
             segRow.addView(pillTabButton("Import", false) { showImportPlaylistSheet() })
             segRow.addView(spaceX(6))
             segRow.addView(accentPill("+ New") { showCreatePlaylistSheet() })
+        } else if (librarySubTab == "local") {
+            segRow.addView(accentPill("+ Import Audio") { importLocalAudioLauncher.launch(arrayOf("audio/*")) })
         }
-        wrap.addView(segRow)
+        segScroll.addView(segRow)
+        wrap.addView(segScroll)
+
+        if (librarySubTab == "local") {
+            wrap.addView(buildLocalAndOfflineView(localTracks, offlineIds), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            return wrap
+        }
 
         if (librarySubTab == "favorites") {
             if (favs.isEmpty()) {
@@ -2153,6 +2367,37 @@ class MainActivity : AppCompatActivity() {
                 showPlaylistPickerSheet(track)
             })
 
+            if (track.source != "local") {
+                val cachedFile = LocalLibraryManager.getOfflineFile(this, track.id)
+                if (cachedFile != null) {
+                    col.addView(MobileUiKit.sheetActionRow(
+                        this, MobileUiKit.Icon.DOWNLOAD, "Remove offline copy", "Saved locally for zero-data playback",
+                        cText, cSub, cGreen
+                    ) {
+                        LocalLibraryManager.deleteOfflineFile(this, track.id)
+                        toast("Removed offline copy")
+                        if (activeTab == "library") renderActiveTab()
+                        dialog.dismiss()
+                    })
+                } else {
+                    col.addView(MobileUiKit.sheetActionRow(
+                        this, MobileUiKit.Icon.DOWNLOAD, "Save offline", "Download audio to phone cache for offline listening",
+                        cText, cSub, cAccent
+                    ) {
+                        dialog.dismiss()
+                        downloadTrackOffline(track)
+                    })
+                }
+            }
+
+            col.addView(MobileUiKit.sheetActionRow(
+                this, MobileUiKit.Icon.BOOK, "Liner notes & song lore", "Album, year, genre tags & Wikipedia story",
+                cText, cSub, cText
+            ) {
+                dialog.dismiss()
+                StudioSheets.showLinerNotesSheet(this, lifecycleScope, currentSheetTheme(), track, featureStore)
+            })
+
             col.addView(MobileUiKit.sheetActionRow(
                 this, MobileUiKit.Icon.RADIO, "Start similar radio", "Queue songs with a matching vibe",
                 cText, cSub, cAccent
@@ -2211,163 +2456,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAudioStudioSheet() {
-        MobileUiKit.createStyledBottomSheet(this, cPanel, MobileUiKit.withAlpha(cText, 60)) { col, dialog ->
-            val hdr = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), 0, dp(4), dp(12))
+        StudioSheets.showProAudioStudioSheet(
+            ctx = this,
+            theme = currentSheetTheme(),
+            initialDsp = dsp,
+            featureStore = featureStore
+        ) { nextDsp ->
+            dsp = nextDsp
+            PlaybackService.instance?.applyDspSettings(dsp)
+            val tid = currentTrack?.id
+            if (tid != null && featureStore.perTrackAudioMemory) {
+                featureStore.saveTrackDsp(tid, dsp)
             }
-            hdr.addView(TextView(this).apply {
-                text = "Audio Studio"
-                setTextColor(cText)
-                textSize = 19f
-                setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            hdr.addView(pillTabButton("Reset", false) {
-                dsp = AudioDspSettings()
-                PlaybackService.instance?.applyDspSettings(dsp)
-                nowPlaying.syncMeta()
-                dialog.dismiss()
-                toast("Audio Studio reset")
-            })
-            col.addView(hdr)
-
-            val speedLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val pitchLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val revLbl = TextView(this).apply { setTextColor(cAccent); textSize = 11.5f; typeface = Typeface.MONOSPACE }
-            val speedBar = SeekBar(this).apply { max = 150; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
-            val pitchBar = SeekBar(this).apply { max = 48; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
-            val revBar = SeekBar(this).apply { max = 100; MobileUiKit.styleSeekBar(this, cAccent, cBorder) }
-            lateinit var tapeBtn: TextView
-
-            val vibeBtns = mutableListOf<Pair<String, TextView>>()
-            val eqBtns = mutableListOf<Pair<String, TextView>>()
-
-            fun syncUi() {
-                speedLbl.text = "PLAYBACK SPEED · ${String.format("%.2fx", dsp.speed)}"
-                pitchLbl.text = "VOICE PITCH · ${if (dsp.pitchSemitones > 0) "+" else ""}${String.format("%.1f", dsp.pitchSemitones)} st"
-                revLbl.text = "REVERB MIX · ${dsp.reverbMix}%"
-                speedBar.progress = ((dsp.speed - 0.5f) * 100f).toInt().coerceIn(0, 150)
-                pitchBar.progress = ((dsp.pitchSemitones + 12f) * 2f).toInt().coerceIn(0, 48)
-                revBar.progress = dsp.reverbMix.coerceIn(0, 100)
-                tapeBtn.text = if (dsp.tapeLink) "Tape Pitch Link: ON" else "Tape Pitch Link: OFF"
-                tapeBtn.setTextColor(if (dsp.tapeLink) Color.WHITE else cText)
-                tapeBtn.background = MobileUiKit.pillDrawable(this, if (dsp.tapeLink) cAccent else cInset, cBorder, 999)
-                for ((k, b) in vibeBtns) {
-                    val act = dsp.vibe == k
-                    b.setTextColor(if (act) Color.WHITE else cText)
-                    b.background = MobileUiKit.pillDrawable(this, if (act) cAccent else cInset, cBorder, 999)
-                }
-                for ((k, b) in eqBtns) {
-                    val act = dsp.eqPreset == k
-                    b.setTextColor(if (act) Color.WHITE else cText)
-                    b.background = MobileUiKit.pillDrawable(this, if (act) cAccent else cInset, cBorder, 999)
-                }
-                nowPlaying.syncMeta()
-            }
-
-            fun pushDsp() {
-                PlaybackService.instance?.applyDspSettings(dsp)
-                syncUi()
-            }
-
-            val vibeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val vibes = listOf("normal" to "Normal", "slowed" to "Slowed + Rev", "nightcore" to "Nightcore")
-            for ((k, lbl) in vibes) {
-                val b = TextView(this).apply {
-                    text = lbl
-                    textSize = 12.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(14), dp(8), dp(14), dp(8))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(8)
-                    }
-                    setOnClickListener {
-                        dsp = when (k) {
-                            "slowed" -> dsp.copy(vibe = "slowed", speed = 0.85f, pitchSemitones = 0f, tapeLink = true, reverbMix = 50)
-                            "nightcore" -> dsp.copy(vibe = "nightcore", speed = 1.22f, pitchSemitones = 0f, tapeLink = true, reverbMix = 0)
-                            else -> dsp.copy(vibe = "normal", speed = 1.0f, pitchSemitones = 0f, tapeLink = false, reverbMix = 0)
-                        }
-                        pushDsp()
-                    }
-                }
-                vibeBtns.add(k to b)
-                vibeRow.addView(b)
-            }
-            col.addView(vibeRow)
-
-            tapeBtn = TextView(this).apply {
-                textSize = 12f
-                setTypeface(null, Typeface.BOLD)
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(10)
-                }
-                setOnClickListener {
-                    dsp = dsp.copy(tapeLink = !dsp.tapeLink, vibe = "custom")
-                    pushDsp()
-                }
-            }
-            col.addView(tapeBtn)
-
-            speedBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(speed = 0.5f + p / 100f, vibe = "custom")
-                pushDsp()
-            })
-            pitchBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(pitchSemitones = (p / 2f) - 12f, vibe = "custom")
-                pushDsp()
-            })
-            revBar.setOnSeekBarChangeListener(simpleSeek { p ->
-                dsp = dsp.copy(reverbMix = p, vibe = "custom")
-                pushDsp()
-            })
-
-            col.addView(speedLbl.apply { setPadding(dp(4), dp(12), 0, dp(2)) })
-            col.addView(speedBar)
-            col.addView(pitchLbl.apply { setPadding(dp(4), dp(8), 0, dp(2)) })
-            col.addView(pitchBar)
-            col.addView(revLbl.apply { setPadding(dp(4), dp(8), 0, dp(2)) })
-            col.addView(revBar)
-
-            col.addView(TextView(this).apply {
-                text = "EQUALIZER"
-                setTextColor(cSub)
-                textSize = 10.5f
-                typeface = Typeface.MONOSPACE
-                setPadding(dp(4), dp(12), 0, dp(8))
-            })
-            val eqScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-            val eqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val eqMap = listOf(
-                "flat" to intArrayOf(0, 0, 0, 0, 0),
-                "bass" to intArrayOf(7, 4, 0, -1, 1),
-                "vocal" to intArrayOf(-2, 1, 5, 4, 1),
-                "warm" to intArrayOf(4, 3, 1, -2, -3),
-                "bright" to intArrayOf(-1, 0, 2, 5, 6)
-            )
-            for ((name, bands) in eqMap) {
-                val b = TextView(this).apply {
-                    text = name.replaceFirstChar { it.uppercase() }
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(14), dp(7), dp(14), dp(7))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = dp(6)
-                    }
-                    setOnClickListener {
-                        dsp = dsp.copy(eqPreset = name, eqBands = bands.copyOf())
-                        pushDsp()
-                    }
-                }
-                eqBtns.add(name to b)
-                eqRow.addView(b)
-            }
-            eqScroll.addView(eqRow)
-            col.addView(eqScroll)
-            syncUi()
-        }.show()
+            nowPlaying.syncMeta()
+        }
     }
 
     private fun showApiKeySheet() {
@@ -2786,22 +2888,100 @@ class MainActivity : AppCompatActivity() {
 
         if (!preferAlternative) retriedTrackId = null
         currentTrack = track
+        recentShuffleIds.remove(track.id)
+        recentShuffleIds.add(track.id)
+        if (recentShuffleIds.size > 30) recentShuffleIds.removeAt(0)
+
+        // Reset per-track automation trackers
+        currentSponsorSegments = emptyList()
+        skippedSegmentUuids.clear()
+        scrobbledTrackId = null
+        sonicSavedTrackId = null
+        crossfadeTriggeredForTrackId = null
+        reelSoughtForTrackId = null
+
+        // Restore Per-Track DSP Memory if enabled (unless PC handoff provided explicit audioSettings)
+        val handoffDsp = pendingHandoffDsp
+        pendingHandoffDsp = null
+        if (handoffDsp != null) {
+            dsp = handoffDsp.copy(perTrackMemory = featureStore.perTrackAudioMemory)
+            PlaybackService.instance?.applyDspSettings(dsp)
+            if (featureStore.perTrackAudioMemory) {
+                featureStore.saveTrackDsp(track.id, dsp)
+            }
+        } else if (featureStore.perTrackAudioMemory) {
+            val remembered = featureStore.getTrackDsp(track.id)
+            dsp = remembered ?: AudioDspSettings(perTrackMemory = true)
+            PlaybackService.instance?.applyDspSettings(dsp)
+        }
+
         currentStreamInfo = "LOADING..."
         miniDockWrap.visibility = View.VISIBLE
         syncTrackMetaUI()
         fetchLyrics(track)
-        fetchSimilarForTrack(track)
+        if (track.source != "local") {
+            fetchSimilarForTrack(track)
+            fetchSponsorSegmentsForTrack(track)
+        }
+
+        // Submit ListenBrainz playing_now if configured
+        val lbToken = featureStore.listenBrainzToken
+        if (lbToken.isNotBlank()) {
+            lifecycleScope.launch { ListenBrainzClient.submitPlayingNow(lbToken, track) }
+        }
 
         playJob?.cancel()
         playJob = lifecycleScope.launch {
             try {
-                val stream = YouTubeExtractor.resolveAudioStream(track.id, preferAlternative = preferAlternative)
+                val offlineFile = if (track.source != "local") LocalLibraryManager.getOfflineFile(this@MainActivity, track.id) else null
+                val stream = when {
+                    track.source == "local" && track.localUri.isNotBlank() -> {
+                        ResolvedStream(
+                            url = track.localUri,
+                            userAgent = "Resonance-Android/1.1.0",
+                            durationSeconds = track.durationSeconds,
+                            bitrateKbps = 0,
+                            codec = "LOCAL",
+                            clientLabel = "LOCAL"
+                        )
+                    }
+                    offlineFile != null -> {
+                        ResolvedStream(
+                            url = Uri.fromFile(offlineFile).toString(),
+                            userAgent = "Resonance-Android/1.1.0",
+                            durationSeconds = track.durationSeconds,
+                            bitrateKbps = 0,
+                            codec = "OFFLINE",
+                            clientLabel = "OFFLINE"
+                        )
+                    }
+                    else -> YouTubeExtractor.resolveAudioStream(track.id, preferAlternative = preferAlternative)
+                }
+
                 val updated = if (track.durationSeconds <= 0 && stream.durationSeconds > 0) {
                     track.copy(durationSeconds = stream.durationSeconds)
                 } else track
                 currentTrack = updated
-                currentStreamInfo = "${stream.codec} · ${stream.bitrateKbps}kbps"
+                currentStreamInfo = when (stream.codec) {
+                    "LOCAL" -> "LOCAL AUDIO"
+                    "OFFLINE" -> "OFFLINE CACHE"
+                    else -> "${stream.codec} · ${stream.bitrateKbps}kbps"
+                }
                 PlaybackService.instance?.playStream(updated, stream)
+                val seekTarget = pendingSeekAfterLoadMs
+                pendingSeekAfterLoadMs = 0L
+                if (seekTarget > 1000L) {
+                    PlaybackService.instance?.seekTo(seekTarget)
+                }
+                if (pendingCrossfadeFadeIn && featureStore.crossfadeSec > 0) {
+                    pendingCrossfadeFadeIn = false
+                    crossfadeFadeInStartedAt = System.currentTimeMillis()
+                    PlaybackService.instance?.setCrossfadeVolume(0.08f)
+                } else {
+                    pendingCrossfadeFadeIn = false
+                    crossfadeFadeInStartedAt = 0L
+                    PlaybackService.instance?.setCrossfadeVolume(1f)
+                }
                 if (track.durationSeconds <= 0 && stream.durationSeconds > 0) {
                     val curLyr = currentLyrics
                     if (curLyr == null || !curLyr.synced || curLyr.lines.isEmpty()) {
@@ -2822,7 +3002,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleExoPlaybackError(errMsg: String) {
         val tr = currentTrack ?: return
-        if (retriedTrackId != tr.id) {
+        if (tr.source != "local" && retriedTrackId != tr.id) {
             retriedTrackId = tr.id
             YouTubeExtractor.invalidateStreamCache(tr.id)
             currentStreamInfo = "RETRYING..."
@@ -2903,7 +3083,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val next = if (shuffleOn && queue.size > 1) {
-            (queue.indices - queueIndex).random()
+            SmartMixEngine.pickNextTrackIndex(
+                queue = queue,
+                currentIndex = queueIndex,
+                recentTrackIds = recentShuffleIds,
+                history = store.getHistory(),
+                vaultDiggerEnabled = featureStore.vaultDiggerShuffle
+            )
         } else {
             val n = queueIndex + 1
             if (n < queue.size) n else if (repeatMode == 1) 0 else -1
@@ -2922,6 +3108,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onTrackFinished() {
+        if (pendingCrossfadeFadeIn || (crossfadeFadeInStartedAt > 0L && System.currentTimeMillis() - crossfadeFadeInStartedAt < 4000L)) {
+            return
+        }
         if (repeatMode == 2 && currentTrack != null) {
             PlaybackService.instance?.seekTo(0L)
             PlaybackService.instance?.getExoPlayer()?.play()
@@ -3021,6 +3210,292 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
+    // ── Zero-Gemini Studio Helpers & Automation Loop ──────────────────────
+    private fun currentSheetTheme() = StudioSheets.SheetTheme(
+        isLight = isLight,
+        cPanel = cPanel,
+        cInset = cInset,
+        cBorder = cBorder,
+        cText = cText,
+        cSub = cSub,
+        cAccent = cAccent,
+        cGreen = cGreen
+    )
+
+    private fun openResonanceLinkSheet() {
+        StudioSheets.showResonanceLinkSheet(
+            ctx = this,
+            scope = lifecycleScope,
+            theme = currentSheetTheme(),
+            localStore = store,
+            featureStore = featureStore,
+            currentTrack = { currentTrack },
+            currentPosSec = { (PlaybackService.instance?.getExoPlayer()?.currentPosition ?: 0L) / 1000.0 },
+            queue = { queue.toList() },
+            queueIndex = { queueIndex },
+            dsp = { dsp },
+            onPullFromPcSuccess = { res ->
+                val tr = res.track ?: return@showResonanceLinkSheet
+                pendingSeekAfterLoadMs = (res.positionSec * 1000.0).toLong()
+                pendingHandoffDsp = res.audioSettings
+                if (res.queue.isNotEmpty()) {
+                    queue.clear()
+                    queue.addAll(res.queue)
+                    val idx = res.queue.indexOfFirst { it.id == tr.id }.takeIf { it >= 0 } ?: res.queueIndex.coerceIn(0, queue.lastIndex)
+                    queueIndex = idx
+                    playTrack(queue[idx], keepQueue = true)
+                } else {
+                    playTrack(tr)
+                }
+                toast("Continued from PC at ${res.positionSec.toInt()}s")
+            },
+            onSendToPcSuccess = {
+                PlaybackService.instance?.getExoPlayer()?.pause()
+                toast("Handed off playback to Windows PC")
+            },
+            onLibrarySynced = {
+                renderActiveTab()
+                if (::nowPlaying.isInitialized) nowPlaying.refreshMarkers()
+            }
+        )
+    }
+
+    private fun openIntegrationsSheet() {
+        StudioSheets.showIntegrationsSettingsSheet(
+            ctx = this,
+            scope = lifecycleScope,
+            theme = currentSheetTheme(),
+            featureStore = featureStore,
+            onOpenLinkSheet = { openResonanceLinkSheet() },
+            onOpenGeminiKeySheet = { showApiKeySheet() },
+            onSettingsChanged = {
+                if (activeTab == "library") renderActiveTab()
+                if (::nowPlaying.isInitialized) nowPlaying.refreshMarkers()
+            }
+        )
+    }
+
+    private fun toggleHighlightsReel() {
+        highlightsReelActive = !highlightsReelActive
+        reelSoughtForTrackId = null
+        reelTrackStartedPosMs = PlaybackService.instance?.getExoPlayer()?.currentPosition ?: 0L
+        toast(if (highlightsReelActive) "Highlights Reel ON (20s/track)" else "Highlights Reel OFF")
+        if (::nowPlaying.isInitialized) nowPlaying.refreshQueueList()
+    }
+
+    private fun fetchSponsorSegmentsForTrack(track: Track) {
+        sponsorJob?.cancel()
+        if (track.source == "local" || track.id.length != 11) {
+            currentSponsorSegments = emptyList()
+            if (::nowPlaying.isInitialized) nowPlaying.refreshMarkers()
+            return
+        }
+        sponsorJob = lifecycleScope.launch {
+            val segs = SponsorBlockClient.fetchSegments(track.id)
+            if (currentTrack?.id == track.id) {
+                currentSponsorSegments = segs
+                if (::nowPlaying.isInitialized) nowPlaying.refreshMarkers()
+            }
+        }
+    }
+
+    private fun downloadTrackOffline(track: Track) {
+        toast("Caching \"${track.title}\" for offline playback...")
+        lifecycleScope.launch {
+            try {
+                LocalLibraryManager.downloadForOffline(this@MainActivity, track)
+                toast("Saved offline: ${track.title}")
+                if (activeTab == "library") renderActiveTab()
+            } catch (e: Exception) {
+                toast("Offline save failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun buildLocalAndOfflineView(localTracks: List<Track>, offlineIds: Set<String>): View {
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(24))
+        }
+
+        // Resolve cached offline tracks from known metadata (favorites, playlists, history, current)
+        val catalog = linkedMapOf<String, Track>()
+        currentTrack?.let { catalog[it.id] = it }
+        store.getFavorites().forEach { catalog.putIfAbsent(it.id, it) }
+        store.getPlaylists().forEach { pl -> pl.tracks.forEach { catalog.putIfAbsent(it.id, it) } }
+        store.getUniqueRecentTracks(80).forEach { catalog.putIfAbsent(it.id, it) }
+        val offlineTracks = offlineIds.map { id ->
+            catalog[id] ?: Track(id = id, title = "Cached Track ($id)", uploader = "Offline Cache")
+        }
+
+        // 1. Local Device Audio section
+        val localHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+        }
+        localHdr.addView(TextView(this).apply {
+            text = "Device Audio (${localTracks.size})"
+            setTextColor(cText)
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (localTracks.isNotEmpty()) {
+            localHdr.addView(pillTabButton("Play all", false) { playList(localTracks, 0) })
+        }
+        col.addView(localHdr)
+
+        if (localTracks.isEmpty()) {
+            col.addView(emptyHint("Tap + Import Audio above to add MP3, FLAC, M4A, or WAV files from your phone."))
+        } else {
+            for (tr in localTracks) {
+                col.addView(buildStandardTrackRow(tr, isActive = currentTrack?.id == tr.id) { toRemove ->
+                    featureStore.removeLocalTrack(toRemove.id)
+                    renderActiveTab()
+                })
+            }
+        }
+
+        // 2. Offline Cached Songs section
+        val offHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(6))
+        }
+        offHdr.addView(TextView(this).apply {
+            text = "Offline Cached (${offlineTracks.size})"
+            setTextColor(cText)
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (offlineTracks.isNotEmpty()) {
+            offHdr.addView(pillTabButton("Play all", false) { playList(offlineTracks, 0) })
+        }
+        col.addView(offHdr)
+
+        if (offlineTracks.isEmpty()) {
+            col.addView(emptyHint("Tap ⋮ on any track and choose Save offline to listen without internet."))
+        } else {
+            for (tr in offlineTracks) {
+                col.addView(buildStandardTrackRow(tr, isActive = currentTrack?.id == tr.id) { toRemove ->
+                    LocalLibraryManager.deleteOfflineFile(this, toRemove.id)
+                    toast("Deleted offline copy")
+                    renderActiveTab()
+                })
+            }
+        }
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun runPlaybackAutomationTick(
+        svc: PlaybackService,
+        frame: VizFrame,
+        playing: Boolean,
+        posMs: Long,
+        durMs: Long,
+        nowMs: Long
+    ) {
+        val tr = currentTrack ?: return
+        val posSec = posMs / 1000.0
+        val durSec = durMs / 1000.0
+
+        // 1. Crossfade smooth volume fade-in after track handoff
+        val xfSec = featureStore.crossfadeSec
+        if (xfSec > 0 && crossfadeFadeInStartedAt > 0L) {
+            val elapsed = (nowMs - crossfadeFadeInStartedAt) / 1000f
+            val vol = (elapsed / xfSec.toFloat()).coerceIn(0.08f, 1f)
+            svc.setCrossfadeVolume(vol)
+            if (vol >= 0.99f) {
+                crossfadeFadeInStartedAt = 0L
+                svc.setCrossfadeVolume(1f)
+            }
+        }
+
+        if (!playing) return
+
+        // 2. SponsorBlock Auto-Skip
+        if (featureStore.sponsorBlockEnabled && currentSponsorSegments.isNotEmpty()) {
+            for (seg in currentSponsorSegments) {
+                val key = seg.uuid.ifBlank { "${seg.startSec}-${seg.endSec}" }
+                if (!skippedSegmentUuids.contains(key) && posSec >= seg.startSec && posSec < seg.endSec - 0.5) {
+                    skippedSegmentUuids.add(key)
+                    val targetMs = (seg.endSec * 1000.0).toLong()
+                    if (durMs > 0L && targetMs >= durMs - 1000L) {
+                        onTrackFinished()
+                    } else {
+                        svc.seekTo(targetMs)
+                    }
+                    toast("Skipped ${seg.category.replace('_', ' ')}")
+                    return
+                }
+            }
+        }
+
+        // 3. Highlights Reel (20s preview per track starting from Cue 1 or 25% mark)
+        if (highlightsReelActive && durMs > 25_000L) {
+            if (reelSoughtForTrackId != tr.id) {
+                reelSoughtForTrackId = tr.id
+                val cue1 = featureStore.getHotCues(tr.id).firstOrNull()
+                val startMs = if (cue1 != null && cue1.timeSec * 1000.0 < durMs - 10_000L) {
+                    (cue1.timeSec * 1000.0).toLong()
+                } else {
+                    (durMs * 0.25).toLong()
+                }
+                reelTrackStartedPosMs = startMs
+                svc.seekTo(startMs)
+                return
+            } else if (posMs - reelTrackStartedPosMs >= 20_000L) {
+                playNext()
+                return
+            }
+        }
+
+        // 4. Smooth Crossfade Lead-Out near track end (only if there is a next track!)
+        val hasNext = repeatMode == 1 || shuffleOn || (queueIndex + 1 < queue.size)
+        if (xfSec > 0 && repeatMode != 2 && hasNext && durSec > xfSec + 10.0 && queue.size > 1) {
+            val remaining = (durSec - posSec).toFloat()
+            if (remaining in 0f..xfSec.toFloat()) {
+                val vol = (remaining / xfSec.toFloat()).coerceIn(0.05f, 1f)
+                svc.setCrossfadeVolume(vol)
+                if (remaining <= 0.65f && crossfadeTriggeredForTrackId != tr.id) {
+                    crossfadeTriggeredForTrackId = tr.id
+                    pendingCrossfadeFadeIn = true
+                    playNext()
+                    return
+                }
+            } else if (crossfadeFadeInStartedAt == 0L) {
+                svc.setCrossfadeVolume(1f)
+            }
+        } else if (crossfadeFadeInStartedAt == 0L) {
+            svc.setCrossfadeVolume(1f)
+        }
+
+        // 5. ListenBrainz Scrobble once played >= 30s (or >= 50% for short tracks)
+        val lbToken = featureStore.listenBrainzToken
+        if (lbToken.isNotBlank() && scrobbledTrackId != tr.id && durMs > 15_000L) {
+            val threshold = min(30_000L, durMs / 2L)
+            if (posMs >= threshold) {
+                scrobbledTrackId = tr.id
+                lifecycleScope.launch { ListenBrainzClient.submitScrobble(lbToken, tr) }
+            }
+        }
+
+        // 6. Capture Local Sonic Features & Enrich Media Notification Subtitle with BPM
+        if (posMs >= 15_000L && sonicSavedTrackId != tr.id) {
+            sonicSavedTrackId = tr.id
+            val feat = svc.audioTap.getRunningSonicFeatures()
+            featureStore.saveSonicFeatures(tr.id, feat)
+        }
+        if (frame.bpm > 0) {
+            svc.updateMediaSubtitle(tr, frame.bpm)
+        }
+    }
+
     // ── Small UI Builders ─────────────────────────────────────────────────
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun spaceX(dpVal: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(dpVal), 1) }
@@ -3062,14 +3537,6 @@ class MainActivity : AppCompatActivity() {
         textSize = 13.5f
         gravity = Gravity.CENTER
         setPadding(dp(24), dp(36), dp(24), dp(24))
-    }
-
-    private fun simpleSeek(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-            if (fromUser) onChange(progress)
-        }
-        override fun onStartTrackingTouch(sb: SeekBar?) {}
-        override fun onStopTrackingTouch(sb: SeekBar?) {}
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

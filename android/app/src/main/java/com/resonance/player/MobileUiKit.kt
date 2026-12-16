@@ -69,7 +69,15 @@ object MobileUiKit {
         THEME_MOON,
         KEY,
         VISUALIZER,
-        LYRICS_SEARCH
+        LYRICS_SEARCH,
+        LINK,
+        DOWNLOAD,
+        BOOK,
+        CARD,
+        ATMOSPHERE,
+        CUE,
+        FOLDER,
+        SETTINGS
     }
 
     class VectorIconDrawable(
@@ -409,6 +417,76 @@ object MobileUiKit {
                     canvas.drawLine(x(0.16f), y(0.70f), x(0.42f), y(0.70f), strokePaint)
                     canvas.drawCircle(x(0.68f), y(0.64f), s * 0.14f, strokePaint)
                     canvas.drawLine(x(0.78f), y(0.74f), x(0.88f), y(0.84f), strokePaint)
+                }
+                Icon.LINK -> {
+                    strokePaint.strokeWidth = s * 0.085f
+                    rect.set(x(0.14f), y(0.38f), x(0.54f), y(0.64f))
+                    canvas.drawRoundRect(rect, s * 0.13f, s * 0.13f, strokePaint)
+                    rect.set(x(0.46f), y(0.36f), x(0.86f), y(0.62f))
+                    canvas.drawRoundRect(rect, s * 0.13f, s * 0.13f, strokePaint)
+                    canvas.drawLine(x(0.38f), y(0.50f), x(0.62f), y(0.50f), strokePaint)
+                }
+                Icon.DOWNLOAD -> {
+                    strokePaint.strokeWidth = s * 0.085f
+                    canvas.drawLine(x(0.50f), y(0.18f), x(0.50f), y(0.66f), strokePaint)
+                    canvas.drawLine(x(0.32f), y(0.50f), x(0.50f), y(0.68f), strokePaint)
+                    canvas.drawLine(x(0.68f), y(0.50f), x(0.50f), y(0.68f), strokePaint)
+                    canvas.drawLine(x(0.22f), y(0.82f), x(0.78f), y(0.82f), strokePaint)
+                }
+                Icon.BOOK -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    rect.set(x(0.18f), y(0.20f), x(0.50f), y(0.80f))
+                    canvas.drawRoundRect(rect, s * 0.06f, s * 0.06f, strokePaint)
+                    rect.set(x(0.50f), y(0.20f), x(0.82f), y(0.80f))
+                    canvas.drawRoundRect(rect, s * 0.06f, s * 0.06f, strokePaint)
+                }
+                Icon.CARD -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    rect.set(x(0.18f), y(0.16f), x(0.82f), y(0.84f))
+                    canvas.drawRoundRect(rect, s * 0.10f, s * 0.10f, strokePaint)
+                    canvas.drawLine(x(0.30f), y(0.38f), x(0.70f), y(0.38f), strokePaint)
+                    canvas.drawLine(x(0.30f), y(0.54f), x(0.62f), y(0.54f), strokePaint)
+                    canvas.drawLine(x(0.30f), y(0.70f), x(0.52f), y(0.70f), strokePaint)
+                }
+                Icon.ATMOSPHERE -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    path.reset()
+                    path.moveTo(x(0.24f), y(0.62f))
+                    path.cubicTo(x(0.14f), y(0.62f), x(0.14f), y(0.42f), x(0.28f), y(0.40f))
+                    path.cubicTo(x(0.32f), y(0.22f), x(0.60f), y(0.20f), x(0.66f), y(0.38f))
+                    path.cubicTo(x(0.84f), y(0.38f), x(0.86f), y(0.62f), x(0.72f), y(0.62f))
+                    path.close()
+                    canvas.drawPath(path, strokePaint)
+                    canvas.drawLine(x(0.34f), y(0.72f), x(0.30f), y(0.84f), strokePaint)
+                    canvas.drawLine(x(0.52f), y(0.72f), x(0.48f), y(0.84f), strokePaint)
+                    canvas.drawLine(x(0.70f), y(0.72f), x(0.66f), y(0.84f), strokePaint)
+                }
+                Icon.CUE -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    canvas.drawLine(x(0.28f), y(0.18f), x(0.28f), y(0.84f), strokePaint)
+                    path.reset()
+                    path.moveTo(x(0.28f), y(0.22f))
+                    path.lineTo(x(0.78f), y(0.36f))
+                    path.lineTo(x(0.28f), y(0.52f))
+                    path.close()
+                    canvas.drawPath(path, fillPaint)
+                }
+                Icon.FOLDER -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    path.reset()
+                    path.moveTo(x(0.16f), y(0.28f))
+                    path.lineTo(x(0.42f), y(0.28f))
+                    path.lineTo(x(0.50f), y(0.36f))
+                    path.lineTo(x(0.84f), y(0.36f))
+                    path.lineTo(x(0.84f), y(0.78f))
+                    path.lineTo(x(0.16f), y(0.78f))
+                    path.close()
+                    canvas.drawPath(path, strokePaint)
+                }
+                Icon.SETTINGS -> {
+                    strokePaint.strokeWidth = s * 0.08f
+                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.16f, strokePaint)
+                    canvas.drawCircle(x(0.50f), y(0.50f), s * 0.30f, strokePaint)
                 }
             }
             canvas.restore()

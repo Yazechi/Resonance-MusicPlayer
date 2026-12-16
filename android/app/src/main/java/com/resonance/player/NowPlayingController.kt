@@ -1,12 +1,21 @@
 package com.resonance.player
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.widget.PopupMenu
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -74,6 +83,18 @@ class NowPlayingController(
         fun onPlaySimilarTrack(track: Track)
         fun onPlaySimilarRadio()
         fun onDismissed()
+        fun onOpenAtmosphere()
+        fun onOpenHotCues()
+        fun onOpenLinerNotes()
+        fun onOpenLyricCard()
+        fun onApplySonicFlow(mode: String)
+        fun onToggleHighlightsReel()
+        fun isHighlightsReelActive(): Boolean
+        fun isAtmosphereActive(): Boolean
+        fun isRomanizationEnabled(): Boolean
+        fun onToggleRomanization(): Boolean
+        fun getSponsorSegments(): List<SponsorSegment>
+        fun getHotCues(): List<CuePoint>
     }
 
     // Palette
@@ -107,14 +128,19 @@ class NowPlayingController(
 
     private lateinit var mainTitle: TextView
     private lateinit var mainArtist: TextView
+    private lateinit var mainBpmBadge: TextView
     private lateinit var pillLikeIcon: ImageView
     private lateinit var pillLikeText: TextView
     private lateinit var pillStudioText: TextView
     private lateinit var pillVizText: TextView
+    private lateinit var pillAtmoText: TextView
+    private lateinit var pillCueText: TextView
 
     private lateinit var mainSeek: SeekBar
+    private lateinit var seekMarkerOverlay: SeekbarMarkerOverlayView
     private lateinit var mainCurTime: TextView
     private lateinit var mainTotTime: TextView
+    private var lastDisplayedBpm = 0
     private lateinit var mainPlayCircle: FrameLayout
     private lateinit var mainPlayIcon: ImageView
     private lateinit var mainShufIcon: ImageView
@@ -152,6 +178,7 @@ class NowPlayingController(
 
     // Sheet tab views: Queue
     private var queueHeaderText: TextView? = null
+    private var queueReelChip: TextView? = null
     private var queueRecycler: RecyclerView? = null
     private var queueEmptyHint: TextView? = null
     private var queueAdapter: RecyclerView.Adapter<RecyclerView.ViewHolder>? = null
@@ -167,6 +194,7 @@ class NowPlayingController(
     private var lyricsBottomFade: View? = null
     private var lyricsOffsetPill: LinearLayout? = null
     private var lyricsOffsetLabel: TextView? = null
+    private var lyricsRomBtn: TextView? = null
     private var activeLyricIdx = -1
     private var lyricOffsetMs = 0L
     private var lastManualLyricsScrollAt = 0L
@@ -201,6 +229,58 @@ class NowPlayingController(
     private var lastMaxSec = -1
 
     private enum class GestureMode { NONE, SHEET_OPEN_DRAG, SHEET_CLOSE_DRAG, PLAYER_DISMISS_DRAG, ART_SWIPE }
+
+    /**
+     * Lightweight transparent overlay rendered directly over mainSeek showing:
+     * - Amber SponsorBlock segments (music_offtopic / intro / outro)
+     * - Cyan Hot Cue 1..4 vertical ticks
+     */
+    private inner class SeekbarMarkerOverlayView(context: Context) : View(context) {
+        private val sbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(185, 245, 158, 11) // Amber #F59E0B
+        }
+        private val cuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#22D3EE") // Cyan
+        }
+        private val rect = RectF()
+        var durationSec: Double = 0.0
+        var segments: List<SponsorSegment> = emptyList()
+        var cues: List<CuePoint> = emptyList()
+
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val dur = durationSec
+            if (dur <= 1.0 || (segments.isEmpty() && cues.isEmpty())) return
+            val padL = dp(16).toFloat()
+            val padR = dp(16).toFloat()
+            val trackW = (width - padL - padR).coerceAtLeast(1f)
+            val cy = height * 0.5f
+
+            val segH = dp(4).toFloat()
+            for (seg in segments) {
+                val f0 = (seg.startSec / dur).toFloat().coerceIn(0f, 1f)
+                val f1 = (seg.endSec / dur).toFloat().coerceIn(f0, 1f)
+                val x0 = padL + f0 * trackW
+                val x1 = max(x0 + dp(3).toFloat(), padL + f1 * trackW)
+                rect.set(x0, cy - segH * 0.5f, x1, cy + segH * 0.5f)
+                canvas.drawRoundRect(rect, segH * 0.5f, segH * 0.5f, sbPaint)
+            }
+
+            val tickW = dp(3).toFloat()
+            val tickH = dp(12).toFloat()
+            for (cue in cues) {
+                val frac = (cue.timeSec / dur).toFloat().coerceIn(0f, 1f)
+                val cx = padL + frac * trackW
+                rect.set(cx - tickW * 0.5f, cy - tickH * 0.5f, cx + tickW * 0.5f, cy + tickH * 0.5f)
+                canvas.drawRoundRect(rect, tickW * 0.5f, tickW * 0.5f, cuePaint)
+            }
+        }
+    }
 
     /**
      * Precision directional touch interceptor with strict axis locking and 1:1 finger tracking.
@@ -676,16 +756,36 @@ class NowPlayingController(
             setTypeface(null, Typeface.BOLD)
             MobileUiKit.enableMarquee(this)
         }
+        val artistRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
         mainArtist = TextView(ctx).apply {
             text = "Pick a song to play"
             setTextColor(cSub)
             textSize = 14.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        mainBpmBadge = TextView(ctx).apply {
+            text = ""
+            setTextColor(cAccent)
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            visibility = View.GONE
+            background = MobileUiKit.pillDrawable(ctx, MobileUiKit.withAlpha(cAccent, 28), MobileUiKit.withAlpha(cAccent, 95), 999)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+            }
+        }
+        artistRow.addView(mainArtist)
+        artistRow.addView(mainBpmBadge)
         metaCol.addView(mainTitle)
-        metaCol.addView(mainArtist)
+        metaCol.addView(artistRow)
         playerSurface.addView(metaCol)
 
         // Action Pills Row (Glassmorphic)
@@ -720,6 +820,23 @@ class NowPlayingController(
         pillVizText = vizPill.getChildAt(1) as TextView
         pillsRow.addView(vizPill)
 
+        val atmoPill = makeActionPill(MobileUiKit.Icon.ATMOSPHERE, "Atmosphere") {
+            callbacks.onOpenAtmosphere()
+        }
+        pillAtmoText = atmoPill.getChildAt(1) as TextView
+        pillsRow.addView(atmoPill)
+
+        val cuesPill = makeActionPill(MobileUiKit.Icon.CUE, "Cues") {
+            callbacks.onOpenHotCues()
+        }
+        pillCueText = cuesPill.getChildAt(1) as TextView
+        pillsRow.addView(cuesPill)
+
+        val lorePill = makeActionPill(MobileUiKit.Icon.BOOK, "Lore") {
+            callbacks.onOpenLinerNotes()
+        }
+        pillsRow.addView(lorePill)
+
         val savePill = makeActionPill(MobileUiKit.Icon.ADD_PLAYLIST, "Save") {
             callbacks.getCurrentTrack()?.let { callbacks.onOpenPlaylistPicker(it) }
         }
@@ -733,8 +850,12 @@ class NowPlayingController(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(2), dp(18), dp(4))
         }
+        val seekFrame = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
         mainSeek = SeekBar(ctx).apply {
             max = 100
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL)
             MobileUiKit.styleSeekBar(this, cText, MobileUiKit.withAlpha(cText, 55))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -748,6 +869,11 @@ class NowPlayingController(
                 }
             })
         }
+        seekMarkerOverlay = SeekbarMarkerOverlayView(ctx).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(24), Gravity.CENTER_VERTICAL)
+        }
+        seekFrame.addView(mainSeek)
+        seekFrame.addView(seekMarkerOverlay)
         val timeRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(10), 0, dp(10), 0)
@@ -769,7 +895,7 @@ class NowPlayingController(
         }
         timeRow.addView(mainCurTime)
         timeRow.addView(mainTotTime)
-        scrubWrap.addView(mainSeek)
+        scrubWrap.addView(seekFrame)
         scrubWrap.addView(timeRow)
         playerSurface.addView(scrubWrap)
 
@@ -1255,15 +1381,71 @@ class NowPlayingController(
             text = "Playing from Queue"
             setTextColor(cSub)
             textSize = 12.5f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
         }
+        val flowChip = TextView(ctx).apply {
+            text = "Flow"
+            setTextColor(cText)
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            MobileUiKit.attachSpringPress(this, 0.93f)
+            setOnClickListener { anchor ->
+                val pop = PopupMenu(ctx, anchor)
+                pop.menu.add(0, 1, 0, "Sonic Arc (Chill -> Peak -> Cool)")
+                pop.menu.add(0, 2, 1, "Warm-Up (Rising Energy)")
+                pop.menu.add(0, 3, 2, "Wind-Down (Cooling Energy)")
+                pop.menu.add(0, 4, 3, "Sonic Neighbors (4D Similar)")
+                pop.setOnMenuItemClickListener { item ->
+                    val mode = when (item.itemId) {
+                        1 -> "arc"
+                        2 -> "warmup"
+                        3 -> "winddown"
+                        else -> "similar"
+                    }
+                    callbacks.onApplySonicFlow(mode)
+                    refreshQueueList()
+                    true
+                }
+                pop.show()
+            }
+        }
+        val reelChip = TextView(ctx).apply {
+            text = "Reel"
+            setTextColor(if (callbacks.isHighlightsReelActive()) Color.WHITE else cText)
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            background = if (callbacks.isHighlightsReelActive()) {
+                MobileUiKit.pillDrawable(ctx, cAccent, Color.TRANSPARENT, 999)
+            } else {
+                MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
+            }
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6)
+            }
+            MobileUiKit.attachSpringPress(this, 0.93f)
+            setOnClickListener {
+                callbacks.onToggleHighlightsReel()
+                refreshQueueList()
+            }
+        }
+        queueReelChip = reelChip
         val shufChip = TextView(ctx).apply {
             text = "Shuffle"
             setTextColor(cText)
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6)
+            }
             MobileUiKit.attachSpringPress(this, 0.93f)
             setOnClickListener { callbacks.onToggleShuffle() }
         }
@@ -1272,7 +1454,7 @@ class NowPlayingController(
             setTextColor(cSub)
             textSize = 11.5f
             background = MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(11), dp(6), dp(11), dp(6))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(6)
             }
@@ -1280,6 +1462,8 @@ class NowPlayingController(
             setOnClickListener { callbacks.onClearQueue(); refreshQueueList() }
         }
         hdr.addView(queueHeaderText)
+        hdr.addView(flowChip)
+        hdr.addView(reelChip)
         hdr.addView(shufChip)
         hdr.addView(clearChip)
         wrap.addView(hdr)
@@ -1568,17 +1752,44 @@ class NowPlayingController(
         lyricsOffsetLabel = syncLbl
         floatWrap.addView(offsetPill)
 
+        val floatBarScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
         val floatBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val searchPill = makeActionPill(MobileUiKit.Icon.LYRICS_SEARCH, "Search Lyrics", elevated = true) {
+        val searchPill = makeActionPill(MobileUiKit.Icon.LYRICS_SEARCH, "Search", elevated = true) {
             callbacks.onOpenManualLyrics()
+        }
+        val romBtn = TextView(ctx).apply {
+            text = "ROM"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            }
+            MobileUiKit.attachSpringPress(this, 0.93f)
+            setOnClickListener {
+                callbacks.onToggleRomanization()
+                updateRomButtonStyle()
+                refreshLyricsView(force = true)
+            }
+        }
+        lyricsRomBtn = romBtn
+        updateRomButtonStyle()
+
+        val cardPill = makeActionPill(MobileUiKit.Icon.CARD, "Card", elevated = true) {
+            callbacks.onOpenLyricCard()
         }
         lyricsSourcePill = TextView(ctx).apply {
             text = "LYRICS"
             setTextColor(cSub)
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.MONOSPACE
             background = MobileUiKit.glassSurfaceDrawable(
                 ctx,
@@ -1588,15 +1799,57 @@ class NowPlayingController(
                 sheenAlpha = 18,
                 withRipple = false
             )
-            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
         }
         floatBar.addView(searchPill)
+        floatBar.addView(romBtn)
+        floatBar.addView(cardPill)
         floatBar.addView(lyricsSourcePill)
-        floatWrap.addView(floatBar)
+        floatBarScroll.addView(floatBar)
+        floatWrap.addView(floatBarScroll)
         frame.addView(floatWrap)
 
         refreshLyricsView(force = true)
         return frame
+    }
+
+    private fun updateRomButtonStyle() {
+        val btn = lyricsRomBtn ?: return
+        val on = callbacks.isRomanizationEnabled()
+        btn.setTextColor(if (on) Color.WHITE else cText)
+        btn.background = if (on) {
+            MobileUiKit.pillDrawable(ctx, cAccent, Color.TRANSPARENT, 999)
+        } else {
+            MobileUiKit.glassSurfaceDrawable(
+                ctx,
+                MobileUiKit.withAlpha(cSheetBg, 232),
+                radiusDp = 999,
+                strokeColor = glassStrokeColor(),
+                sheenAlpha = 20,
+                withRipple = true
+            )
+        }
+    }
+
+    fun getCurrentPalette(): AlbumPalette = currentPalette
+    fun getCurrentBpm(): Int = lastDisplayedBpm
+
+    fun refreshMarkers() {
+        if (!::seekMarkerOverlay.isInitialized) return
+        val tr = callbacks.getCurrentTrack()
+        val dur = max(lastMaxSec.toDouble(), tr?.durationSeconds?.toDouble() ?: 0.0)
+        seekMarkerOverlay.durationSec = dur
+        seekMarkerOverlay.segments = callbacks.getSponsorSegments()
+        seekMarkerOverlay.cues = callbacks.getHotCues()
+        seekMarkerOverlay.invalidate()
+
+        if (::pillCueText.isInitialized) {
+            val cCount = seekMarkerOverlay.cues.size
+            pillCueText.text = if (cCount > 0) "Cues ($cCount)" else "Cues"
+        }
+        if (::pillAtmoText.isInitialized) {
+            pillAtmoText.text = if (callbacks.isAtmosphereActive()) "Atmo ●" else "Atmosphere"
+        }
     }
 
     private fun adjustLyricOffset(deltaMs: Long) {
@@ -1840,11 +2093,17 @@ class NowPlayingController(
         pillStudioText.text = when {
             dsp.vibe == "slowed" -> "Slowed"
             dsp.vibe == "nightcore" -> "Nightcore"
+            dsp.autoEqProfile != "off" -> "AutoEQ"
+            dsp.lofiCassette -> "Lo-Fi"
+            dsp.orbit8d -> "8D"
+            dsp.vocalReduction -> "Karaoke"
+            dsp.crossfeed -> "BS2B"
             abs(dsp.speed - 1f) > 0.02f || abs(dsp.pitchSemitones) > 0.2f || dsp.reverbMix > 0 ->
                 "${String.format("%.2fx", dsp.speed)} FX"
             else -> "Studio"
         }
         pillVizText.text = store.vizStyle.replaceFirstChar { it.uppercase() }
+        refreshMarkers()
 
         val shufOn = callbacks.isShuffleOn()
         mainShufIcon.setImageDrawable(
@@ -1871,6 +2130,9 @@ class NowPlayingController(
             activeLyricIdx = -1
             lastCurSec = -1
             lastMaxSec = -1
+            lastDisplayedBpm = 0
+            if (::mainBpmBadge.isInitialized) mainBpmBadge.visibility = View.GONE
+            if (::heroBeatBadge.isInitialized) heroBeatBadge.text = "● BEAT"
             updateOffsetPillText()
 
             if (prevDrawable != null) {
@@ -1940,6 +2202,14 @@ class NowPlayingController(
         // Layer 0 ambient aurora breathing
         auroraView.step(frame.bass, frame.kick, dt, playing)
 
+        // Live BPM badge update (zero per-frame text churn: updates only when integer BPM changes!)
+        if (playing && frame.bpm > 0 && frame.bpm != lastDisplayedBpm) {
+            lastDisplayedBpm = frame.bpm
+            mainBpmBadge.text = "$lastDisplayedBpm BPM"
+            mainBpmBadge.visibility = View.VISIBLE
+            heroBeatBadge.text = "● $lastDisplayedBpm BPM"
+        }
+
         if (!isSheetExpanded) {
             if (showVisualizerInHero) {
                 heroVisualizer.updateFrame(frame, playing, dt)
@@ -1977,6 +2247,8 @@ class NowPlayingController(
                         if (maxChanged) {
                             mainSeek.max = maxSec
                             mainTotTime.text = maxStr
+                            seekMarkerOverlay.durationSec = maxSec.toDouble()
+                            seekMarkerOverlay.invalidate()
                         }
                         if (curChanged) {
                             mainSeek.progress = curSec
@@ -2015,7 +2287,17 @@ class NowPlayingController(
     fun refreshQueueList() {
         activeQueueEqBars = null
         val q = callbacks.getQueue()
-        queueHeaderText?.text = "Playing from Queue · ${q.size} ${if (q.size == 1) "song" else "songs"}"
+        val reelOn = callbacks.isHighlightsReelActive()
+        queueHeaderText?.text = if (reelOn) "Highlights Reel (20s) · ${q.size}" else "Up Next · ${q.size}"
+        queueReelChip?.let { chip ->
+            chip.text = if (reelOn) "Reel ●" else "Reel"
+            chip.setTextColor(if (reelOn) Color.WHITE else cText)
+            chip.background = if (reelOn) {
+                MobileUiKit.pillDrawable(ctx, cAccent, Color.TRANSPARENT, 999)
+            } else {
+                MobileUiKit.glassSurfaceDrawable(ctx, pillBgColor(), 999, glassStrokeColor(), 18)
+            }
+        }
         queueEmptyHint?.visibility = if (q.isEmpty()) View.VISIBLE else View.GONE
         queueRecycler?.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
         queueAdapter?.notifyDataSetChanged()
@@ -2025,10 +2307,11 @@ class NowPlayingController(
         val col = lyricsListCol ?: return
         val res = callbacks.getLyrics()
         val trId = callbacks.getCurrentTrack()?.id ?: ""
+        val romOn = callbacks.isRomanizationEnabled()
         val stateKey = if (res == null) {
-            "LOADING::$trId"
+            "LOADING::$trId::$romOn"
         } else {
-            "$trId::${res.source}::${res.synced}::${res.lines.size}::${res.lines.firstOrNull()?.text.orEmpty()}"
+            "$trId::$romOn::${res.source}::${res.synced}::${res.lines.size}::${res.lines.firstOrNull()?.text.orEmpty()}"
         }
         if (!force && stateKey == lastRenderedLyricsKey) {
             return
@@ -2075,8 +2358,25 @@ class NowPlayingController(
 
         res.lines.forEach { line ->
             val isInstrumental = line.text.isEmpty()
+            val romLine = if (!isInstrumental && romOn && Romanizer.hasNonLatinCjk(line.text)) {
+                Romanizer.romanize(line.text)
+            } else ""
+            val displayText: CharSequence = if (isInstrumental) {
+                "•  •  •"
+            } else if (romLine.isNotBlank()) {
+                SpannableStringBuilder(line.text).apply {
+                    val start = length
+                    append("\n")
+                    append(romLine)
+                    setSpan(RelativeSizeSpan(0.60f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(StyleSpan(Typeface.ITALIC), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(MobileUiKit.withAlpha(cText, 170)), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            } else {
+                line.text
+            }
             val tv = TextView(ctx).apply {
-                text = if (isInstrumental) "•  •  •" else line.text
+                text = displayText
                 setTextColor(cText)
                 textSize = if (res.synced) 21.5f else 18.5f
                 setTypeface(null, Typeface.BOLD)
