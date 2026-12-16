@@ -40,6 +40,19 @@ object ImageLoader {
         return paletteCache.get(url)
     }
 
+    fun getCachedBitmap(url: String?): Bitmap? {
+        if (url.isNullOrBlank()) return null
+        return cache.get(url)
+    }
+
+    suspend fun loadBitmap(url: String?): Bitmap? {
+        if (url.isNullOrBlank()) return null
+        cache.get(url)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            fetchBitmap(url)?.also { cache.put(url, it) }
+        }
+    }
+
     fun load(
         scope: CoroutineScope,
         url: String?,
