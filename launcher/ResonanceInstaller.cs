@@ -77,7 +77,14 @@ namespace ResonanceInstaller
             ".env",
             "playlists.json",
             "favorites.json",
-            "listening-history.json"
+            "listening-history.json",
+            "hot-cues.json",
+            "track-audio-memory.json",
+            "track-features.json",
+            "local-library.json",
+            "lore-cache.json",
+            "feature-settings.json",
+            "offline-index.json"
         };
 
         public static bool InstallTo(string targetDir, string geminiKey, bool createDesktop, bool createStartMenu, Action<string> log, Action<int> progress)
@@ -99,7 +106,7 @@ namespace ResonanceInstaller
                 return false;
             }
 
-            if (log != null) log("Extracting Resonance v1.0.0 to " + targetDir + " ...");
+            if (log != null) log("Extracting Resonance v1.1.0 to " + targetDir + " ...");
             using (resStream)
             using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
             {
@@ -221,7 +228,7 @@ namespace ResonanceInstaller
 
         public InstallerForm()
         {
-            this.Text = "Resonance v1.0.0 — Windows Installer";
+            this.Text = "Resonance v1.1.0 — Windows Installer";
             this.Size = new Size(580, 520);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -234,7 +241,7 @@ namespace ResonanceInstaller
 
             var header = new Label
             {
-                Text = "RESONANCE  //  INSTALLER  v1.0.0",
+                Text = "RESONANCE  //  INSTALLER  v1.1.0",
                 Location = new Point(22, 18),
                 Size = new Size(520, 24),
                 Font = new Font("Consolas", 11.5f, FontStyle.Bold),
@@ -390,7 +397,7 @@ namespace ResonanceInstaller
                 ForeColor = Theme.TextSecondary,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 8.5f),
-                Text = "Ready to install Resonance v1.0.0." + Environment.NewLine
+                Text = "Ready to install Resonance v1.1.0." + Environment.NewLine
             };
 
             _installBtn = new Button

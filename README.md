@@ -1,8 +1,8 @@
 # Resonance
 
-A distraction-free YouTube music player for **Windows** and **Android** — featuring a Studio Hardware interface, real-time beat-reactive visualizers, an adjustable Audio Studio (Slowed + Reverb, Nightcore, Pitch, Reverb, 5-Band EQ), synced lyrics, live listening insights, and an optional Gemini AI Music Curator.
+A distraction-free YouTube and local audio music player for **Windows** and **Android** — featuring a Studio Hardware interface, real-time 60fps beat-reactive visualizers, a Pro Audio Studio DSP rack (AutoEQ, Slowed + Reverb, Nightcore, Crossfeed, 8D Orbit, Lo-Fi Cassette, Vocal Reduction), procedural Atmosphere Deck, SponsorBlock auto-skip, Resonance Link (Windows ↔ Android sync & handoff), synced karaoke lyrics with offline romanization & shareable lyric cards, live listening insights, and an optional Gemini AI Music Curator.
 
-![Version](https://img.shields.io/badge/release-v1.0.0-FF4F17)
+![Version](https://img.shields.io/badge/release-v1.1.0-FF4F17)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0D0E10)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-22C55E)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -17,10 +17,10 @@ Grab the latest installers from the **[Releases](../../releases/latest)** page.
 
 Choose either the installer or the portable version:
 
-- **Installer — `Resonance-Setup-v1.0.0-win-x64.exe`** *(Recommended)*
-  1. Download and double-click `Resonance-Setup-v1.0.0-win-x64.exe`.
-  2. Click **Install** — no administrator permissions required. It creates Start Menu and Desktop shortcuts and keeps your existing playlists, favorites, history, and settings whenever you upgrade.
-- **Portable — `Resonance-v1.0.0-win-x64-portable.zip`**
+- **Installer — `Resonance-Setup-v1.1.0-win-x64.exe`** *(Recommended)*
+  1. Download and double-click `Resonance-Setup-v1.1.0-win-x64.exe`.
+  2. Click **Install** — no administrator permissions required. It creates Start Menu and Desktop shortcuts and preserves your existing playlists, favorites, hot cues, audio preferences, history, and settings whenever you upgrade.
+- **Portable — `Resonance-v1.1.0-win-x64-portable.zip`**
   1. Extract the `.zip` archive to any folder.
   2. Double-click **`Resonance.exe`**.
 
@@ -31,72 +31,90 @@ Choose either the installer or the portable version:
 
 ### Android (8.0 and newer)
 
-- **Standalone App — `Resonance-v1.0.0-android.apk`**
-  1. Download `Resonance-v1.0.0-android.apk` on your Android phone or tablet.
+- **Standalone App — `Resonance-v1.1.0-android.apk`**
+  1. Download `Resonance-v1.1.0-android.apk` on your Android phone or tablet.
   2. Tap the downloaded file and allow **Install unknown apps** for your browser or file manager if prompted.
-  3. Open **Resonance** — it runs completely standalone on your phone with no PC required, including background playback and lock-screen / Bluetooth media controls.
+  3. Open **Resonance** — it runs completely standalone on your phone with background playback and lock-screen / Bluetooth media controls, and can optionally pair with your Windows PC over local Wi-Fi via **Resonance Link**.
 
-> You can verify any download against the **`SHA256SUMS-v1.0.0.txt`** file included with the release.
+> You can verify any download against the **`SHA256SUMS-v1.1.0.txt`** file included with the release.
 
 ---
 
 ## Features
 
-### Studio Hardware Interface
-- Switch between **Dark Chassis** and **Light Stone** themes at any time.
-- Clean docked playback bar, collapsible side drawer for **Queue**, **Lyrics**, and **AI Curator**, plus a full-screen **Listening Room** stage for distraction-free listening.
-- Responsive layout with full touch support on phones and tablets.
+### Studio Hardware Interface & Mobile Experience
+- **Windows Desktop:** Matte Dark Chassis & Warm Light Stone themes, docked transport bar, collapsible Queue / Lyrics / Lore / AI drawer, fullscreen Listening Room stage, and `Ctrl + K` Command Palette.
+- **Android Mobile:** Living album-art aurora backdrop, 3×3 swipeable **Listen Again** carousel (up to 3 pages of deduplicated recent tracks), mood filter pills, floating glassmorphic mini-player, and a YouTube-Music-style slide-up **Up Next / Lyrics / Related** sheet with precise 1:1 directional swipe controls.
 
-### 6-Style Beat-Reactive Audio Visualizer
-Reacts directly to live sub-bass, kick, snare, vocals, and treble across six visual styles (click the visualizer badge or press `V` on desktop to switch):
+### 6-Style Beat-Reactive Audio Visualizer & Live BPM Meter
+Driven by real-time 60fps spectral analysis with live **BPM detection** across six visual styles (press `V` on desktop or switch directly inside the Android player):
 
 | Style | Look & Feel |
 |---|---|
-| **SPECTRUM** | Classic multi-band LED frequency bars with floating peak-hold caps |
-| **PULSE** | Beat-reactive concentric radial rings that punch with every kick and snare |
-| **SCOPE** | Stereo oscilloscope waveform driven by the live audio signal |
+| **SPECTRUM** | 28-band rounded LED frequency bars with floating gravity peak caps and frequency ruler |
+| **PULSE** | Beat-reactive concentric radial rings and shockwaves that punch with every kick and snare |
+| **SCOPE** | Real-time oscilloscope waveform with phosphor persistence trail |
 | **MIRROR** | Symmetrical dual-mirror spectrum bars |
 | **RIBBON** | Flowing multi-layered frequency waves |
-| **VU METER** | Analog-style left/right stereo level meters with peak markers |
+| **VU METER** | Analog-style stereo ballistic meters with calibrated dB ticks and center LED bridge |
 
-### Audio Studio & Sound Effects
-Shape any track in real time without restarting playback:
-- **Presets:** Instant **Normal**, **Slowed + Reverb**, **Nightcore**, and **Studio** presets.
-- **Independent Speed & Voice Pitch:** Adjust playback speed (`0.5×` – `2.0×`) and voice pitch (`-12` to `+12` semitones) independently, or toggle **Tape Link** to lock pitch to speed like vinyl/cassette.
-- **Adjustable Reverb:** Fine-tune **Mix**, **Room Size**, and **Decay**.
-- **5-Band Equalizer & Loudness Normalization:** Sculpt bass, mids, and highs (`60 Hz` – `14 kHz`) and keep volume consistent across tracks.
-- **Sleep Timer & A-B Loop:** Fade out automatically after a timer or at the end of the current track, and loop any custom section (`A` → `B`) of a song.
+### Pro Audio Studio DSP Rack & AutoEQ
+Shape any song in real time on both Windows and Android:
+- **Presets & Pitch/Speed:** **Normal**, **Slowed + Reverb**, **Nightcore**, independent Speed (`0.5×` – `2.0×`), Voice Pitch (`-12` to `+12` semitones), **Tape Pitch Link**, adjustable Reverb, 5-Band EQ, and Loudness Normalization.
+- **AutoEQ Headphone Calibration:** 25+ curated headphone and IEM calibration profiles (Sony WH-1000XM4/XM5, AirPods Pro 2, Sennheiser HD 600/650/560S, ATH-M50x, DT 770/990, Moondrop Chu II/Aria, Galaxy Buds2 Pro, and more).
+- **Spatial & Creative FX:** **Crossfeed** (natural headphone staging), **Karaoke Vocal Reduction**, **Lo-Fi Cassette**, and **8D Orbit**.
+- **Per-Track Audio Memory:** Automatically remembers your custom FX/EQ/speed settings per song.
+- **Smooth Crossfade, Sleep Timer & A-B Loop:** Configurable crossfade transitions (`0s / 2s / 4s / 6s`), fade-out sleep timer, and custom A-B section looping.
 
-### Synced Lyrics & Manual Search
-- Automatically fetches time-synced karaoke lyrics (or plain lyrics when timed lines aren't available) from multiple free lyric sources.
-- Click any lyric line to jump straight to that moment in the song.
-- If a track has an unusual title, use the built-in **manual lyrics search** inside the Lyrics panel to find the exact song.
+### Atmosphere Deck (Ambient Mixer)
+Layer five live procedural ambient textures underneath any song — **Rain**, **Vinyl Crackle**, **Brown Noise**, **Fireplace**, and **Café** — with independent volume sliders. Pairs especially well with **Slowed + Reverb** and late-night listening.
 
-### Playlists, Favorites & Queue
-- Search YouTube directly and play tracks immediately, or add them to your queue with **Play Next** / **Add to Queue**.
-- Reorder songs in your queue and playlists with smooth **drag-and-drop** on both desktop and mobile touchscreens.
-- **Favorites** heart button for one-click bookmarking.
-- **Import & Export:** Import tracks straight from YouTube links or `.m3u` / `.json` files, and back up your playlists anytime.
+### SponsorBlock for Music
+Automatically detects and skips non-music video intros, skits, and silent outros on YouTube music videos, with amber markers directly on the scrubber bar and a one-click Undo option.
 
-### Live Listening Insights
-- Updates automatically as you listen — filter across **7 Days**, **30 Days**, or **All Time**.
-- View total plays, listening minutes, active streaks, discovery rate, daily/hourly/weekday charts, top tracks, top artists, and your listening persona.
-- Launch your **Top Mix** or save your most-played songs as a playlist in one click.
+### Resonance Link (Windows ↔ Android over Wi-Fi)
+Pair your Android phone with your Windows PC over local Wi-Fi with zero cloud accounts:
+- **Remote Control:** Control Play/Pause, Next/Prev, Seek, and Volume on your PC right from your phone.
+- **One-Tap Handoff:** **Pull from PC** or **Send to PC** to transfer the exact track, timestamp, queue, and audio effects between devices.
+- **Two-Way Sync:** Sync Playlists, Favorites, Hot Cues, and Sonic Profiles bidirectionally.
 
-### AI Music Curator *(Optional)*
-- Chat naturally about your mood, genre, or favorite artists and get tailored song recommendations that take your listening history into account.
-- Play any recommended track directly from chat or save an entire AI-curated set as a new playlist.
+### Hot Cue Moments & 20-Second Highlights Reel
+- Pin up to **4 Hot Cue timestamps** per track with custom notes (e.g., *"Guitar solo"*, *"Drop"*) — jump instantly via pads or keys `1`–`4` on desktop.
+- Play a **Highlights Reel** across any playlist or queue to preview 20-second highlights starting from each track's Cue 1 (or main drop).
+
+### Synced Karaoke Lyrics, Offline Romanization & Shareable Lyric Cards
+- Multi-source synced and plain lyrics with click-to-seek, manual lyrics search, and a **`−0.5s / SYNC / +0.5s`** timing nudge pill.
+- **Offline Romanization (`ROM`):** Instant client-side phonetic reading lines for Korean (K-Pop), Japanese (J-Pop), and Chinese (C-Pop) lyrics — works completely offline with zero AI usage.
+- **Shareable Lyric Cards:** Pick 1–4 favorite lines and export or share a styled Studio Hardware PNG lyric snapshot card.
+
+### Hybrid Local Files & Offline Caching
+- Play local **MP3, FLAC, WAV, M4A, OGG, and OPUS** files alongside YouTube tracks in the exact same queue and playlists.
+- **Cache Offline:** Save YouTube tracks locally on your PC or phone for instant offline playback during commutes and flights.
+
+### Smart Auto-Mixes, Vault Digger Shuffle & Sonic Flow Sequencer
+- **Vault Digger Shuffle:** Smart anti-repeat shuffle that avoids back-to-back artists and surfaces underplayed tracks.
+- **Smart Auto-Mixes:** Automatically builds **Forgotten Gems**, **Late-Night Rotation**, **Heavy Rotation**, and **Fresh Discoveries** locally from your listening history.
+- **Sonic Flow Sequencer:** Sorts any playlist or queue into a smooth **Energy Arc (Chill → Peak → Cool-down)**, **Warm-Up**, **Wind-Down**, or **Sounds Like Current** using local acoustic fingerprints.
+
+### Liner Notes, Discord Rich Presence & ListenBrainz Scrobbling
+- **Liner Notes & Song Lore:** View release year, album, genres, and artist/song background summaries from MusicBrainz and Wikipedia.
+- **Discord Rich Presence (Windows):** Automatically shows your active track and audio vibe (e.g., *Slowed + Reverb*) on Discord.
+- **ListenBrainz Scrobbling (Windows & Android):** Optionally paste your free ListenBrainz token in Settings to scrobble your listening history.
+
+### Live Listening Insights & Optional Gemini AI Curator
+- **Listening Insights:** Updates live across **7 Days**, **30 Days**, and **All Time** with play counts, listening minutes, streaks, hourly/daily charts, top tracks, and one-click Top Mix.
+- **AI Music Curator *(Optional)*:** Chat about moods or genres with Google Gemini and turn recommendations into playlists. Every other feature in Resonance uses **zero** AI quota.
 
 ---
 
-## Setting Up the AI Music Curator (Optional)
+## Setting Up the Optional AI Music Curator
 
 Resonance works completely without an API key. If you want to enable the **AI Music Curator**:
 
 1. Get a free API key from **[Google AI Studio](https://aistudio.google.com/apikey)**.
 2. Open the key dialog directly inside Resonance:
-   - **Windows / Web:** Click the **AI Key** button in the header or inside the **AI Curator** panel (or right-click the Windows tray icon → **Configure Gemini API Key**).
-   - **Android:** Open the **AI** tab and tap **Set API Key**.
+   - **Windows / Web:** Click **AI Key / Settings** in the header (or right-click the Windows tray icon → **Configure Gemini API Key**).
+   - **Android:** Tap the **Key** icon in the top bar or open the **AI** tab → **Set API Key**.
 3. Paste your key and click **Save** — it takes effect immediately with no restart needed.
 
 ---
@@ -113,6 +131,7 @@ Resonance works completely without an API key. If you want to enable the **AI Mu
 | `M` | Mute / Unmute |
 | `L` | Cycle repeat mode (Off / All / One) |
 | `S` | Toggle Shuffle |
+| `1` – `4` | Jump to Hot Cue pads 1–4 |
 | `F` | Toggle full-screen Listening Room stage |
 | `V` | Switch visualizer style |
 | `/` | Focus search bar |
@@ -124,18 +143,17 @@ Resonance works completely without an API key. If you want to enable the **AI Mu
 ## Privacy & Local Data
 
 - **No account required** — Resonance never asks you to sign up or log in.
-- **Stored on your device** — Your playlists, favorites, listening history, and optional Gemini API key are saved locally on your PC or phone.
-- **Direct streaming** — Audio, lyrics, and optional AI chat requests go directly from your device to their respective services with no middleman server.
+- **Stored on your device** — Playlists, favorites, hot cues, audio preferences, listening history, offline cache, and optional API/ListenBrainz tokens stay locally on your PC or phone.
+- **Local-only sync** — Resonance Link communicates directly over your home Wi-Fi network with no cloud server in between.
 
 ---
 
 ## Troubleshooting
 
-- **Windows SmartScreen says "Windows protected your PC":** Because the installer is independently published without a paid commercial certificate, click **More info** → **Run anyway**. You can also verify the file hash against `SHA256SUMS-v1.0.0.txt`.
-- **First launch takes a moment on Windows:** Resonance only downloads missing audio components once. Subsequent launches start in under a second.
-- **A track doesn't find lyrics automatically:** Open the **Lyrics** panel and enter the clean artist and song title in the manual search bar.
-- **AI Curator says API key is missing or invalid:** Open the **AI Key** dialog in the app, paste a valid Google AI Studio key, and click **Save**.
-- **Android blocks APK installation:** Open **Settings → Apps → Special app access → Install unknown apps** and enable permission for the browser or file manager you used to download the `.apk`.
+- **Windows SmartScreen says "Windows protected your PC":** Because the installer is independently published without a paid commercial certificate, click **More info** → **Run anyway**. You can also verify the file hash against `SHA256SUMS-v1.1.0.txt`.
+- **Resonance Link can't connect from Android to PC:** Make sure your phone and PC are on the same Wi-Fi network, allow Node.js/Resonance through Windows Firewall on Private networks, and enter the `IP:3000` shown in the PC's **Link** modal.
+- **Lyrics feel slightly early or late on a music video:** Tap **`−0.5s`** or **`+0.5s`** in the Lyrics panel to nudge sync timing immediately, or tap **Search Lyrics** to enter the clean song title.
+- **Android blocks APK installation:** Open **Settings → Apps → Special app access → Install unknown apps** and enable permission for your browser or file manager.
 
 ---
 

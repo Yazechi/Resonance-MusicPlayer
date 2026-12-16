@@ -23,10 +23,18 @@ android/local.properties
 .env.*
 !.env.example
 
-# Local user data (auto-generated at runtime)
+# Local user data & offline audio cache (auto-generated at runtime)
 listening-history.json
 playlists.json
 favorites.json
+hot-cues.json
+track-audio-memory.json
+track-features.json
+local-library.json
+lore-cache.json
+feature-settings.json
+offline-index.json
+cache/
 
 # Logs
 *.log
