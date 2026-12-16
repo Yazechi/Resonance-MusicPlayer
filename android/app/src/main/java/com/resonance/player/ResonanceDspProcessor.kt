@@ -339,16 +339,45 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
 
     private data class DspConfig(
         val autoEqProfile: String = "off",
+        val eqBands: IntArray = IntArray(10),
+        val preampDb: Float = 0f,
+        val stereoBalance: Float = 0f,
+        val monoDownmix: Boolean = false,
+        val stereoWidth: Int = 100,
+        val haasWidener: Boolean = false,
+        val subBassBoost: Int = 0,
+        val vocalPresence: Int = 0,
+        val tubeWarmth: Int = 0,
+        val compressorPunch: Int = 0,
         val crossfeed: Boolean = false,
+        val crossfeedStrength: Int = 55,
         val vocalReduction: Boolean = false,
+        val vocalCutStrength: Int = 85,
         val lofiCassette: Boolean = false,
-        val orbit8d: Boolean = false
+        val lofiGrit: Int = 55,
+        val orbit8d: Boolean = false,
+        val orbitSpeed: Float = 0.22f
     ) {
-        val isActive: Boolean
-            get() = autoEqProfile != "off" || crossfeed || vocalReduction || lofiCassette || orbit8d
+        val hasEqBands: Boolean = eqBands.any { it != 0 }
+        val isActive: Boolean =
+            autoEqProfile != "off" ||
+                hasEqBands ||
+                kotlin.math.abs(preampDb) >= 0.05f ||
+                kotlin.math.abs(stereoBalance) >= 0.02f ||
+                monoDownmix ||
+                stereoWidth != 100 ||
+                haasWidener ||
+                subBassBoost > 0 ||
+                vocalPresence > 0 ||
+                tubeWarmth > 0 ||
+                compressorPunch > 0 ||
+                crossfeed ||
+                vocalReduction ||
+                lofiCassette ||
+                orbit8d
     }
 
-    private class PeakingBiquad {
+    private class Biquad {
         var b0 = 1f
         var b1 = 0f
         var b2 = 0f
@@ -359,7 +388,7 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
         var z1R = 0f
         var z2R = 0f
 
-        fun configure(sr: Float, freqHz: Float, gainDb: Float, q: Float) {
+        fun configurePeaking(sr: Float, freqHz: Float, gainDb: Float, q: Float) {
             val f = freqHz.coerceIn(20f, sr * 0.45f)
             val a = 10.0.pow(gainDb.toDouble() / 40.0)
             val w0 = 2.0 * PI * f / sr.toDouble()
@@ -373,6 +402,52 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
             val na0 = 1.0 + alpha / a
             val na1 = -2.0 * cosW0
             val na2 = 1.0 - alpha / a
+
+            b0 = (nb0 / na0).toFloat()
+            b1 = (nb1 / na0).toFloat()
+            b2 = (nb2 / na0).toFloat()
+            a1 = (na1 / na0).toFloat()
+            a2 = (na2 / na0).toFloat()
+        }
+
+        fun configureLowShelf(sr: Float, freqHz: Float, gainDb: Float, slope: Float = 0.7f) {
+            val f = freqHz.coerceIn(20f, sr * 0.45f)
+            val a = 10.0.pow(gainDb.toDouble() / 40.0)
+            val w0 = 2.0 * PI * f / sr.toDouble()
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope.coerceIn(0.2f, 2f) - 1.0) + 2.0)
+            val twoSqrtA = 2.0 * sqrt(a) * alpha
+
+            val nb0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtA)
+            val nb1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+            val nb2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtA)
+            val na0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtA
+            val na1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+            val na2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtA
+
+            b0 = (nb0 / na0).toFloat()
+            b1 = (nb1 / na0).toFloat()
+            b2 = (nb2 / na0).toFloat()
+            a1 = (na1 / na0).toFloat()
+            a2 = (na2 / na0).toFloat()
+        }
+
+        fun configureHighShelf(sr: Float, freqHz: Float, gainDb: Float, slope: Float = 0.7f) {
+            val f = freqHz.coerceIn(20f, sr * 0.45f)
+            val a = 10.0.pow(gainDb.toDouble() / 40.0)
+            val w0 = 2.0 * PI * f / sr.toDouble()
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope.coerceIn(0.2f, 2f) - 1.0) + 2.0)
+            val twoSqrtA = 2.0 * sqrt(a) * alpha
+
+            val nb0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtA)
+            val nb1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+            val nb2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtA)
+            val na0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtA
+            val na1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+            val na2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtA
 
             b0 = (nb0 / na0).toFloat()
             b1 = (nb1 / na0).toFloat()
@@ -413,42 +488,89 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
     @Volatile
     private var encoding = C.ENCODING_PCM_16BIT
 
-    // Active AutoEQ chain (rebuilt only on profile or sampleRate change on audio thread)
+    // AutoEQ chain
     private var builtProfileId = "off"
     private var builtSampleRate = 0
-    private var preampLinear = 1f
-    private var eqBiquads: Array<PeakingBiquad> = emptyArray()
+    private var autoEqPreampLinear = 1f
+    private var autoEqBiquads: Array<Biquad> = emptyArray()
+
+    // 10-Band Studio Parametric EQ chain
+    private val eq10Freqs = floatArrayOf(32f, 64f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+    private var builtEqBands = IntArray(10)
+    private var builtEqSr = 0
+    private val eq10Biquads = Array(10) { Biquad() }
+
+    // Tone Shaper Biquads (Sub-Bass, Vocal Presence + Air, Tube Warmth)
+    private var builtSubBass = -1
+    private var builtVocalPres = -1
+    private var builtTubeWarmth = -1
+    private var builtToneSr = 0
+    private val subBassShelf = Biquad()
+    private val vocalPeak = Biquad()
+    private val vocalAirShelf = Biquad()
+    private val tubeBodyPeak = Biquad()
+
+    // Compressor RMS envelope state
+    private var compEnv = 0f
 
     // BS2B Crossfeed 1-pole LP state (~700Hz)
     private var cfLpL = 0f
     private var cfLpR = 0f
     private var cfAlpha = 0.085f
 
-    // Karaoke Vocal Cut mid-bass 1-pole LP state (~180Hz)
+    // Karaoke Vocal Cut mid-bass 1-pole LP state (~175Hz)
     private var karaBassLp = 0f
     private var karaAlpha = 0.023f
 
-    // Lo-Fi Cassette filter states (~200Hz HP + ~4600Hz LP)
+    // Lo-Fi Cassette filter states
     private var lofiHpPrevInL = 0f
     private var lofiHpPrevOutL = 0f
     private var lofiHpPrevInR = 0f
     private var lofiHpPrevOutR = 0f
     private var lofiLpL = 0f
     private var lofiLpR = 0f
-    private var lofiHpCoeff = 0.974f
-    private var lofiLpAlpha = 0.45f
     private var lofiFlutterPhase = 0.0
 
-    // 8D Orbit phase (0.14 Hz)
+    // Haas 12.5ms circular delay buffer (max 2048 samples @ 96kHz)
+    private val haasDelayBuf = FloatArray(2048)
+    private var haasIdx = 0
+
+    // 8D Orbit phase
     private var orbitPhase = 0.0
+
+    private fun normalizeEq10(raw: IntArray): IntArray {
+        if (raw.size == 10) return IntArray(10) { raw[it].coerceIn(-12, 12) }
+        if (raw.size == 5) {
+            val b = IntArray(5) { raw[it].coerceIn(-12, 12) }
+            return intArrayOf(
+                b[0], b[0], (b[0] + b[1]) / 2, b[1], (b[1] + b[2]) / 2,
+                b[2], (b[2] + b[3]) / 2, b[3], (b[3] + b[4]) / 2, b[4]
+            )
+        }
+        return IntArray(10) { if (it < raw.size) raw[it].coerceIn(-12, 12) else 0 }
+    }
 
     fun updateSettings(settings: AudioDspSettings) {
         config = DspConfig(
             autoEqProfile = normalizeProfileId(settings.autoEqProfile),
+            eqBands = normalizeEq10(settings.eqBands),
+            preampDb = settings.preampDb.coerceIn(-12f, 12f),
+            stereoBalance = settings.stereoBalance.coerceIn(-1f, 1f),
+            monoDownmix = settings.monoDownmix,
+            stereoWidth = settings.stereoWidth.coerceIn(0, 200),
+            haasWidener = settings.haasWidener,
+            subBassBoost = settings.subBassBoost.coerceIn(0, 100),
+            vocalPresence = settings.vocalPresence.coerceIn(0, 100),
+            tubeWarmth = settings.tubeWarmth.coerceIn(0, 100),
+            compressorPunch = settings.compressorPunch.coerceIn(0, 100),
             crossfeed = settings.crossfeed,
+            crossfeedStrength = settings.crossfeedStrength.coerceIn(10, 100),
             vocalReduction = settings.vocalReduction,
+            vocalCutStrength = settings.vocalCutStrength.coerceIn(20, 100),
             lofiCassette = settings.lofiCassette,
-            orbit8d = settings.orbit8d
+            lofiGrit = settings.lofiGrit.coerceIn(10, 100),
+            orbit8d = settings.orbit8d,
+            orbitSpeed = settings.orbitSpeed.coerceIn(0.05f, 0.60f)
         )
     }
 
@@ -465,36 +587,60 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
     }
 
     private fun recomputeAuxCoeffs(sr: Float) {
-        // BS2B 700Hz 1-pole LP
         cfAlpha = (1.0 - exp(-2.0 * PI * 700.0 / sr)).toFloat().coerceIn(0.01f, 0.9f)
-        // Karaoke 180Hz bass preservation LP
-        karaAlpha = (1.0 - exp(-2.0 * PI * 180.0 / sr)).toFloat().coerceIn(0.005f, 0.5f)
-        // Lo-Fi 200Hz 1-pole HP + 4600Hz 1-pole LP
-        val rcHp = 1.0 / (2.0 * PI * 200.0)
-        val dt = 1.0 / sr.toDouble()
-        lofiHpCoeff = (rcHp / (rcHp + dt)).toFloat().coerceIn(0.8f, 0.999f)
-        lofiLpAlpha = (1.0 - exp(-2.0 * PI * 4600.0 / sr)).toFloat().coerceIn(0.05f, 0.95f)
+        karaAlpha = (1.0 - exp(-2.0 * PI * 175.0 / sr)).toFloat().coerceIn(0.005f, 0.5f)
     }
 
-    private fun ensureAutoEqBuilt(profileId: String, sr: Int) {
-        if (profileId == builtProfileId && sr == builtSampleRate) return
-        builtProfileId = profileId
-        builtSampleRate = sr
-        val profile = findProfile(profileId)
-        if (profile.bands.isEmpty()) {
-            preampLinear = 1f
-            eqBiquads = emptyArray()
-        } else {
-            preampLinear = 10.0.pow(profile.preampDb.toDouble() / 20.0).toFloat()
-            eqBiquads = Array(profile.bands.size) { idx ->
-                val spec = profile.bands[idx]
-                PeakingBiquad().apply { configure(sr.toFloat(), spec.freqHz, spec.gainDb, spec.q) }
+    private fun ensureFiltersBuilt(cfg: DspConfig, sr: Int) {
+        val srF = sr.toFloat()
+        if (cfg.autoEqProfile != builtProfileId || sr != builtSampleRate) {
+            builtProfileId = cfg.autoEqProfile
+            builtSampleRate = sr
+            val profile = findProfile(cfg.autoEqProfile)
+            if (profile.bands.isEmpty()) {
+                autoEqPreampLinear = 1f
+                autoEqBiquads = emptyArray()
+            } else {
+                autoEqPreampLinear = 10.0.pow(profile.preampDb.toDouble() / 20.0).toFloat()
+                autoEqBiquads = Array(profile.bands.size) { idx ->
+                    val spec = profile.bands[idx]
+                    Biquad().apply { configurePeaking(srF, spec.freqHz, spec.gainDb, spec.q) }
+                }
             }
         }
+
+        if (sr != builtEqSr || !cfg.eqBands.contentEquals(builtEqBands)) {
+            builtEqSr = sr
+            builtEqBands = cfg.eqBands.copyOf()
+            for (i in 0 until 10) {
+                eq10Biquads[i].configurePeaking(srF, eq10Freqs[i], cfg.eqBands[i].toFloat(), 1.4f)
+            }
+        }
+
+        if (sr != builtToneSr || cfg.subBassBoost != builtSubBass) {
+            builtSubBass = cfg.subBassBoost
+            subBassShelf.configureLowShelf(srF, 76f, cfg.subBassBoost * 0.105f, 0.72f)
+        }
+        if (sr != builtToneSr || cfg.vocalPresence != builtVocalPres) {
+            builtVocalPres = cfg.vocalPresence
+            vocalPeak.configurePeaking(srF, 2900f, cfg.vocalPresence * 0.065f, 1.2f)
+            vocalAirShelf.configureHighShelf(srF, 9500f, cfg.vocalPresence * 0.045f, 0.72f)
+        }
+        if (sr != builtToneSr || cfg.tubeWarmth != builtTubeWarmth) {
+            builtTubeWarmth = cfg.tubeWarmth
+            tubeBodyPeak.configurePeaking(srF, 200f, cfg.tubeWarmth * 0.038f, 0.9f)
+        }
+        builtToneSr = sr
     }
 
     private fun clearFilterStates() {
-        for (b in eqBiquads) b.reset()
+        for (b in autoEqBiquads) b.reset()
+        for (b in eq10Biquads) b.reset()
+        subBassShelf.reset()
+        vocalPeak.reset()
+        vocalAirShelf.reset()
+        tubeBodyPeak.reset()
+        compEnv = 0f
         cfLpL = 0f
         cfLpR = 0f
         karaBassLp = 0f
@@ -505,6 +651,8 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
         lofiLpL = 0f
         lofiLpR = 0f
         lofiFlutterPhase = 0.0
+        haasDelayBuf.fill(0f)
+        haasIdx = 0
         orbitPhase = 0.0
     }
 
@@ -516,7 +664,9 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
         clearFilterStates()
         builtProfileId = "off"
         builtSampleRate = 0
-        eqBiquads = emptyArray()
+        builtEqSr = 0
+        builtToneSr = 0
+        autoEqBiquads = emptyArray()
     }
 
     private fun softLimit(x: Float): Float {
@@ -543,183 +693,243 @@ class ResonanceDspProcessor : BaseAudioProcessor() {
         val sr = sampleRate
         val ch = channels
         val enc = encoding
-        ensureAutoEqBuilt(cfg.autoEqProfile, sr)
+        ensureFiltersBuilt(cfg, sr)
 
-        val biquads = eqBiquads
-        val hasEq = biquads.isNotEmpty()
-        val preamp = preampLinear
-        val doCrossfeed = cfg.crossfeed && ch >= 2
+        val autoEqs = autoEqBiquads
+        val hasAutoEq = autoEqs.isNotEmpty()
+        val autoPreamp = autoEqPreampLinear
+        val masterPreamp = if (kotlin.math.abs(cfg.preampDb) >= 0.05f) 10.0.pow(cfg.preampDb.toDouble() / 20.0).toFloat() else 1f
+        val hasEq10 = cfg.hasEqBands
+        val eqBandsArr = cfg.eqBands
+
+        val doSubBass = cfg.subBassBoost > 0
+        val doVocalPres = cfg.vocalPresence > 0
+        val doTube = cfg.tubeWarmth > 0
+        val tubeFrac = cfg.tubeWarmth / 100f
+        val tubeDrive = 1.0f + tubeFrac * 1.45f
+        val doComp = cfg.compressorPunch > 0
+        val compFrac = cfg.compressorPunch / 100f
+        val compThr = (0.55f - compFrac * 0.40f).coerceAtLeast(0.08f)
+        val compRatio = 1.5f + compFrac * 5.0f
+        val compMakeup = 1.0f + compFrac * 0.55f
+        val compAttack = (1.0 - exp(-1.0 / (0.012 * sr))).toFloat()
+        val compRelease = (1.0 - exp(-1.0 / (0.140 * sr))).toFloat()
+
         val doVocalCut = cfg.vocalReduction && ch >= 2
-        val doLofi = cfg.lofiCassette
-        val doOrbit = cfg.orbit8d && ch >= 2
+        val vocalKeepMid = (1f - (cfg.vocalCutStrength / 100f) * 0.94f).coerceIn(0.04f, 0.85f)
+        val vocalSideGain = 1.05f + (cfg.vocalCutStrength / 100f) * 0.16f
 
-        val orbitStep = (2.0 * PI * 0.14) / sr.toDouble()
-        val flutterStep = (2.0 * PI * 0.55) / sr.toDouble()
+        val doCrossfeed = cfg.crossfeed && ch >= 2 && !cfg.monoDownmix
+        val cfMix = (0.12f + (cfg.crossfeedStrength / 100f) * 0.24f)
+
+        val doLofi = cfg.lofiCassette
+        val lofiG = cfg.lofiGrit / 100f
+        val lofiHpHz = 130.0 + lofiG * 140.0
+        val lofiLpHz = 5800.0 - lofiG * 3000.0
+        val rcHp = 1.0 / (2.0 * PI * lofiHpHz)
+        val lofiHpCoeff = (rcHp / (rcHp + 1.0 / sr.toDouble())).toFloat().coerceIn(0.8f, 0.999f)
+        val lofiLpAlpha = (1.0 - exp(-2.0 * PI * lofiLpHz / sr.toDouble())).toFloat().coerceIn(0.05f, 0.95f)
+        val lofiSteps = (24f + (1f - lofiG) * 180f).coerceIn(24f, 220f)
+        val lofiCrushMix = 0.18f + lofiG * 0.42f
+        val flutterStep = (2.0 * PI * (1.8 + lofiG * 1.4)) / sr.toDouble()
+
+        val doWidth = cfg.stereoWidth != 100 && ch >= 2
+        val widthGain = cfg.stereoWidth / 100f
+        val doBalance = kotlin.math.abs(cfg.stereoBalance) >= 0.02f && ch >= 2
+        val balGainL = if (cfg.stereoBalance > 0f) (1f - cfg.stereoBalance) else 1f
+        val balGainR = if (cfg.stereoBalance < 0f) (1f + cfg.stereoBalance) else 1f
+
+        val doHaas = cfg.haasWidener && ch >= 2 && !cfg.monoDownmix
+        val haasSamples = (sr * 0.0125f).toInt().coerceIn(32, haasDelayBuf.size - 1)
+
+        val doOrbit = cfg.orbit8d && ch >= 2 && !cfg.monoDownmix
+        val orbitStep = (2.0 * PI * cfg.orbitSpeed.toDouble()) / sr.toDouble()
+        val doMono = cfg.monoDownmix && ch >= 2
 
         val inBuf = inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
+
+        fun processSamplePair(inL: Float, inR: Float): Long {
+            var l = inL * masterPreamp
+            var r = inR * masterPreamp
+
+            // 1. AutoEQ Cascaded Peaking Biquads
+            if (hasAutoEq) {
+                l *= autoPreamp
+                r *= autoPreamp
+                for (i in autoEqs.indices) {
+                    val bq = autoEqs[i]
+                    l = bq.processL(l)
+                    r = bq.processR(r)
+                }
+            }
+
+            // 2. 10-Band Studio Parametric EQ
+            if (hasEq10) {
+                for (i in 0 until 10) {
+                    if (eqBandsArr[i] != 0) {
+                        val bq = eq10Biquads[i]
+                        l = bq.processL(l)
+                        r = bq.processR(r)
+                    }
+                }
+            }
+
+            // 3. Tone Shapers: Sub-Bass, Vocal Air, Tube Warmth
+            if (doSubBass) {
+                l = subBassShelf.processL(l)
+                r = subBassShelf.processR(r)
+            }
+            if (doVocalPres) {
+                l = vocalAirShelf.processL(vocalPeak.processL(l))
+                r = vocalAirShelf.processR(vocalPeak.processR(r))
+            }
+            if (doTube) {
+                l = tubeBodyPeak.processL(l)
+                r = tubeBodyPeak.processR(r)
+                val satL = tanh((l * tubeDrive).toDouble()).toFloat() / tanh(tubeDrive.toDouble()).toFloat()
+                val satR = tanh((r * tubeDrive).toDouble()).toFloat() / tanh(tubeDrive.toDouble()).toFloat()
+                l = l * (1f - tubeFrac * 0.65f) + satL * (tubeFrac * 0.65f)
+                r = r * (1f - tubeFrac * 0.65f) + satR * (tubeFrac * 0.65f)
+            }
+
+            // 4. Studio Compressor / Punch
+            if (doComp) {
+                val lvl = max(kotlin.math.abs(l), kotlin.math.abs(r))
+                val coeff = if (lvl > compEnv) compAttack else compRelease
+                compEnv += coeff * (lvl - compEnv)
+                val gain = if (compEnv > compThr) {
+                    val over = compEnv / compThr
+                    (over.toDouble().pow(1.0 / compRatio - 1.0)).toFloat() * compMakeup
+                } else {
+                    compMakeup
+                }
+                l *= gain
+                r *= gain
+            }
+
+            // 5. Bass-Preserving Karaoke Vocal Cut
+            if (doVocalCut) {
+                val mid = (l + r) * 0.5f
+                val side = (l - r) * 0.5f
+                karaBassLp += karaAlpha * (mid - karaBassLp)
+                val midHi = mid - karaBassLp
+                val keptMid = karaBassLp + midHi * vocalKeepMid
+                val boostedSide = side * vocalSideGain
+                l = keptMid + boostedSide
+                r = keptMid - boostedSide
+            }
+
+            // 6. Lo-Fi Cassette (bandlimit + wow/flutter + bit grit + warm saturation)
+            if (doLofi) {
+                val hpL = lofiHpCoeff * (lofiHpPrevOutL + l - lofiHpPrevInL)
+                lofiHpPrevInL = l; lofiHpPrevOutL = hpL
+                lofiLpL += lofiLpAlpha * (hpL - lofiLpL)
+
+                val hpR = lofiHpCoeff * (lofiHpPrevOutR + r - lofiHpPrevInR)
+                lofiHpPrevInR = r; lofiHpPrevOutR = hpR
+                lofiLpR += lofiLpAlpha * (hpR - lofiLpR)
+
+                lofiFlutterPhase += flutterStep
+                if (lofiFlutterPhase > 2.0 * PI) lofiFlutterPhase -= 2.0 * PI
+                val flutter = 1.0f + (0.04f + lofiG * 0.08f) * sin(lofiFlutterPhase).toFloat()
+                val qL = kotlin.math.round(lofiLpL * lofiSteps) / lofiSteps
+                val qR = kotlin.math.round(lofiLpR * lofiSteps) / lofiSteps
+                val gritL = lofiLpL * (1f - lofiCrushMix) + qL * lofiCrushMix
+                val gritR = lofiLpR * (1f - lofiCrushMix) + qR * lofiCrushMix
+                l = tanh((gritL * 1.45f * flutter).toDouble()).toFloat() * 0.94f
+                r = tanh((gritR * 1.45f * flutter).toDouble()).toFloat() * 0.94f
+            }
+
+            // 7. Stereo Widener & Balance
+            if (doWidth) {
+                val mid = (l + r) * 0.5f
+                val side = (l - r) * 0.5f * widthGain
+                l = mid + side
+                r = mid - side
+            }
+            if (doBalance) {
+                l *= balGainL
+                r *= balGainR
+            }
+
+            // 8. Haas Spatial Stereo Enhancer (12.5ms R-channel delay)
+            if (doHaas) {
+                val readIdx = (haasIdx - haasSamples + haasDelayBuf.size) % haasDelayBuf.size
+                val delayedR = haasDelayBuf[readIdx]
+                haasDelayBuf[haasIdx] = r
+                haasIdx = (haasIdx + 1) % haasDelayBuf.size
+                r = r * 0.35f + delayedR * 0.65f
+            }
+
+            // 9. BS2B Crossfeed (gain-compensated — zero vocal dimming!)
+            if (doCrossfeed) {
+                cfLpL += cfAlpha * (l - cfLpL)
+                cfLpR += cfAlpha * (r - cfLpR)
+                val direct = 1f - cfMix * 0.38f
+                val nl = l * direct + cfLpR * cfMix
+                val nr = r * direct + cfLpL * cfMix
+                l = nl
+                r = nr
+            }
+
+            // 10. 8D Orbit (equal-power 360-degree rotation at configurable speed)
+            if (doOrbit) {
+                orbitPhase += orbitStep
+                if (orbitPhase > 2.0 * PI) orbitPhase -= 2.0 * PI
+                val pan = sin(orbitPhase).toFloat()
+                val angle = (pan * 0.5f + 0.5f) * (PI.toFloat() * 0.5f)
+                val gL = cos(angle) * 1.32f
+                val gR = sin(angle) * 1.32f
+                val depth = 0.88f + 0.12f * cos(orbitPhase).toFloat()
+                val mono = (l + r) * 0.5f
+                l = (l * 0.58f + mono * 0.42f) * gL * depth
+                r = (r * 0.58f + mono * 0.42f) * gR * depth
+            }
+
+            // 11. Mono Sum Downmix
+            if (doMono) {
+                val m = (l + r) * 0.5f
+                l = m
+                r = m
+            }
+
+            val fl = softLimit(l).coerceIn(-1f, 1f)
+            val fr = softLimit(r).coerceIn(-1f, 1f)
+            return (fl.toRawBits().toLong() shl 32) or (fr.toRawBits().toLong() and 0xFFFFFFFFL)
+        }
 
         if (enc == C.ENCODING_PCM_16BIT) {
             val frameBytes = ch * 2
             val inv16 = 1f / 32768f
             while (inBuf.remaining() >= frameBytes) {
-                var l = inBuf.short * inv16
-                var r = if (ch >= 2) inBuf.short * inv16 else l
-
-                // 1. AutoEQ Cascaded Peaking Biquads
-                if (hasEq) {
-                    l *= preamp
-                    r *= preamp
-                    for (i in biquads.indices) {
-                        val bq = biquads[i]
-                        l = bq.processL(l)
-                        r = bq.processR(r)
-                    }
-                }
-
-                // 2. Karaoke Vocal Reduction (M/S preserving <180Hz center bass)
-                if (doVocalCut) {
-                    val mid = (l + r) * 0.5f
-                    val side = (l - r) * 0.5f
-                    karaBassLp += karaAlpha * (mid - karaBassLp)
-                    val midHi = mid - karaBassLp
-                    val keptMid = karaBassLp + midHi * 0.12f
-                    val boostedSide = side * 1.15f
-                    l = keptMid + boostedSide
-                    r = keptMid - boostedSide
-                }
-
-                // 3. BS2B Crossfeed
-                if (doCrossfeed) {
-                    cfLpL += cfAlpha * (l - cfLpL)
-                    cfLpR += cfAlpha * (r - cfLpR)
-                    val nl = l * 0.80f + cfLpR * 0.24f
-                    val nr = r * 0.80f + cfLpL * 0.24f
-                    l = nl
-                    r = nr
-                }
-
-                // 4. Lo-Fi Cassette (HP 200Hz + LP 4.6kHz + tanh tape saturation)
-                if (doLofi) {
-                    val hpL = lofiHpCoeff * (lofiHpPrevOutL + l - lofiHpPrevInL)
-                    lofiHpPrevInL = l
-                    lofiHpPrevOutL = hpL
-                    lofiLpL += lofiLpAlpha * (hpL - lofiLpL)
-
-                    val hpR = lofiHpCoeff * (lofiHpPrevOutR + r - lofiHpPrevInR)
-                    lofiHpPrevInR = r
-                    lofiHpPrevOutR = hpR
-                    lofiLpR += lofiLpAlpha * (hpR - lofiLpR)
-
-                    lofiFlutterPhase += flutterStep
-                    if (lofiFlutterPhase > 2.0 * PI) lofiFlutterPhase -= 2.0 * PI
-                    val warmth = 1.0f + 0.025f * sin(lofiFlutterPhase).toFloat()
-                    l = tanh((lofiLpL * 1.55f * warmth).toDouble()).toFloat() * 0.90f
-                    r = tanh((lofiLpR * 1.55f * warmth).toDouble()).toFloat() * 0.90f
-                }
-
-                // 5. 8D Orbit (0.14 Hz equal-power azimuth rotation)
-                if (doOrbit) {
-                    orbitPhase += orbitStep
-                    if (orbitPhase > 2.0 * PI) orbitPhase -= 2.0 * PI
-                    val pan = sin(orbitPhase).toFloat() // -1..+1
-                    val angle = (pan * 0.5f + 0.5f) * (PI.toFloat() * 0.5f)
-                    val gL = cos(angle) * 1.28f
-                    val gR = sin(angle) * 1.28f
-                    val depth = 0.86f + 0.14f * cos(orbitPhase).toFloat()
-                    val mono = (l + r) * 0.5f
-                    l = (l * 0.65f + mono * 0.35f) * gL * depth
-                    r = (r * 0.65f + mono * 0.35f) * gR * depth
-                }
-
-                val outL = (softLimit(l) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                out.putShort(outL)
+                val inL = inBuf.short * inv16
+                val inR = if (ch >= 2) inBuf.short * inv16 else inL
+                val packed = processSamplePair(inL, inR)
+                val fl = Float.fromBits((packed ushr 32).toInt())
+                val fr = Float.fromBits((packed and 0xFFFFFFFFL).toInt())
+                out.putShort((fl * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                 if (ch >= 2) {
-                    val outR = (softLimit(r) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                    out.putShort(outR)
-                    for (extra in 2 until ch) {
-                        out.putShort(inBuf.short)
-                    }
+                    out.putShort((fr * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                    for (extra in 2 until ch) out.putShort(inBuf.short)
                 }
             }
         } else if (enc == C.ENCODING_PCM_FLOAT) {
             val frameBytes = ch * 4
             while (inBuf.remaining() >= frameBytes) {
-                var l = inBuf.float
-                var r = if (ch >= 2) inBuf.float else l
-
-                if (hasEq) {
-                    l *= preamp
-                    r *= preamp
-                    for (i in biquads.indices) {
-                        val bq = biquads[i]
-                        l = bq.processL(l)
-                        r = bq.processR(r)
-                    }
-                }
-
-                if (doVocalCut) {
-                    val mid = (l + r) * 0.5f
-                    val side = (l - r) * 0.5f
-                    karaBassLp += karaAlpha * (mid - karaBassLp)
-                    val midHi = mid - karaBassLp
-                    val keptMid = karaBassLp + midHi * 0.12f
-                    val boostedSide = side * 1.15f
-                    l = keptMid + boostedSide
-                    r = keptMid - boostedSide
-                }
-
-                if (doCrossfeed) {
-                    cfLpL += cfAlpha * (l - cfLpL)
-                    cfLpR += cfAlpha * (r - cfLpR)
-                    val nl = l * 0.80f + cfLpR * 0.24f
-                    val nr = r * 0.80f + cfLpL * 0.24f
-                    l = nl
-                    r = nr
-                }
-
-                if (doLofi) {
-                    val hpL = lofiHpCoeff * (lofiHpPrevOutL + l - lofiHpPrevInL)
-                    lofiHpPrevInL = l
-                    lofiHpPrevOutL = hpL
-                    lofiLpL += lofiLpAlpha * (hpL - lofiLpL)
-
-                    val hpR = lofiHpCoeff * (lofiHpPrevOutR + r - lofiHpPrevInR)
-                    lofiHpPrevInR = r
-                    lofiHpPrevOutR = hpR
-                    lofiLpR += lofiLpAlpha * (hpR - lofiLpR)
-
-                    lofiFlutterPhase += flutterStep
-                    if (lofiFlutterPhase > 2.0 * PI) lofiFlutterPhase -= 2.0 * PI
-                    val warmth = 1.0f + 0.025f * sin(lofiFlutterPhase).toFloat()
-                    l = tanh((lofiLpL * 1.55f * warmth).toDouble()).toFloat() * 0.90f
-                    r = tanh((lofiLpR * 1.55f * warmth).toDouble()).toFloat() * 0.90f
-                }
-
-                if (doOrbit) {
-                    orbitPhase += orbitStep
-                    if (orbitPhase > 2.0 * PI) orbitPhase -= 2.0 * PI
-                    val pan = sin(orbitPhase).toFloat()
-                    val angle = (pan * 0.5f + 0.5f) * (PI.toFloat() * 0.5f)
-                    val gL = cos(angle) * 1.28f
-                    val gR = sin(angle) * 1.28f
-                    val depth = 0.86f + 0.14f * cos(orbitPhase).toFloat()
-                    val mono = (l + r) * 0.5f
-                    l = (l * 0.65f + mono * 0.35f) * gL * depth
-                    r = (r * 0.65f + mono * 0.35f) * gR * depth
-                }
-
-                out.putFloat(softLimit(l).coerceIn(-1f, 1f))
+                val inL = inBuf.float
+                val inR = if (ch >= 2) inBuf.float else inL
+                val packed = processSamplePair(inL, inR)
+                val fl = Float.fromBits((packed ushr 32).toInt())
+                val fr = Float.fromBits((packed and 0xFFFFFFFFL).toInt())
+                out.putFloat(fl)
                 if (ch >= 2) {
-                    out.putFloat(softLimit(r).coerceIn(-1f, 1f))
-                    for (extra in 2 until ch) {
-                        out.putFloat(inBuf.float)
-                    }
+                    out.putFloat(fr)
+                    for (extra in 2 until ch) out.putFloat(inBuf.float)
                 }
             }
         }
 
-        // Copy any trailing partial bytes safely
         if (inBuf.hasRemaining()) {
             out.put(inBuf)
         }

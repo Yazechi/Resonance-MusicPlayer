@@ -238,10 +238,23 @@ object ResonanceLinkClient {
                     put("eqPreset", dsp.eqPreset)
                     put("eqBands", JSONArray().apply { dsp.eqBands.forEach { put(it) } })
                     put("autoEqProfile", ResonanceDspProcessor.normalizeProfileId(dsp.autoEqProfile))
+                    put("preampDb", dsp.preampDb.toDouble())
+                    put("stereoBalance", dsp.stereoBalance.toDouble())
+                    put("monoDownmix", dsp.monoDownmix)
+                    put("stereoWidth", dsp.stereoWidth)
+                    put("haasWidener", dsp.haasWidener)
+                    put("subBassBoost", dsp.subBassBoost)
+                    put("vocalPresence", dsp.vocalPresence)
+                    put("tubeWarmth", dsp.tubeWarmth)
+                    put("compressorPunch", dsp.compressorPunch)
                     put("crossfeed", dsp.crossfeed)
+                    put("crossfeedStrength", dsp.crossfeedStrength)
                     put("vocalReduction", dsp.vocalReduction)
+                    put("vocalCutStrength", dsp.vocalCutStrength)
                     put("lofiCassette", dsp.lofiCassette)
+                    put("lofiGrit", dsp.lofiGrit)
                     put("orbit8d", dsp.orbit8d)
+                    put("orbitSpeed", dsp.orbitSpeed.toDouble())
                 })
             }
 
@@ -433,11 +446,19 @@ object ResonanceLinkClient {
     }
 
     private fun parseAudioSettings(o: JSONObject): AudioDspSettings {
-        val bands = IntArray(5)
+        val bands = IntArray(10)
         val bArr = o.optJSONArray("eqBands")
         if (bArr != null) {
-            for (i in 0 until minOf(5, bArr.length())) {
-                bands[i] = bArr.optInt(i, 0).coerceIn(-12, 12)
+            if (bArr.length() == 5) {
+                val b = IntArray(5) { bArr.optInt(it, 0).coerceIn(-12, 12) }
+                intArrayOf(
+                    b[0], b[0], (b[0] + b[1]) / 2, b[1], (b[1] + b[2]) / 2,
+                    b[2], (b[2] + b[3]) / 2, b[3], (b[3] + b[4]) / 2, b[4]
+                ).copyInto(bands)
+            } else {
+                for (i in 0 until minOf(10, bArr.length())) {
+                    bands[i] = bArr.optInt(i, 0).coerceIn(-12, 12)
+                }
             }
         }
         val tapeLink = if (o.has("pitchCorrection")) {
@@ -454,10 +475,23 @@ object ResonanceLinkClient {
             eqPreset = o.optString("eqPreset", "flat").ifBlank { "flat" },
             eqBands = bands,
             autoEqProfile = ResonanceDspProcessor.normalizeProfileId(o.optString("autoEqProfile", "off")),
+            preampDb = o.optDouble("preampDb", 0.0).toFloat().coerceIn(-12f, 12f),
+            stereoBalance = o.optDouble("stereoBalance", 0.0).toFloat().coerceIn(-1f, 1f),
+            monoDownmix = o.optBoolean("monoDownmix", false),
+            stereoWidth = o.optInt("stereoWidth", 100).coerceIn(0, 200),
+            haasWidener = o.optBoolean("haasWidener", false),
+            subBassBoost = o.optInt("subBassBoost", 0).coerceIn(0, 100),
+            vocalPresence = o.optInt("vocalPresence", 0).coerceIn(0, 100),
+            tubeWarmth = o.optInt("tubeWarmth", 0).coerceIn(0, 100),
+            compressorPunch = o.optInt("compressorPunch", 0).coerceIn(0, 100),
             crossfeed = o.optBoolean("crossfeed", false),
+            crossfeedStrength = o.optInt("crossfeedStrength", 55).coerceIn(10, 100),
             vocalReduction = o.optBoolean("vocalReduction", false),
+            vocalCutStrength = o.optInt("vocalCutStrength", 85).coerceIn(20, 100),
             lofiCassette = o.optBoolean("lofiCassette", false),
-            orbit8d = o.optBoolean("orbit8d", false)
+            lofiGrit = o.optInt("lofiGrit", 55).coerceIn(10, 100),
+            orbit8d = o.optBoolean("orbit8d", false),
+            orbitSpeed = o.optDouble("orbitSpeed", 0.22).toFloat().coerceIn(0.05f, 0.60f)
         )
     }
 

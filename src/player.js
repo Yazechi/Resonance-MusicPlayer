@@ -6,7 +6,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RealFftAnalyzer } from "./fft.js";
-import { getAutoEqProfile, resolveLocalFilePath, getLocalFileMeta } from "./features.js";
+import { getAutoEqProfile, resolveLocalFilePath, getLocalFileMeta, normalizeEq10Bands } from "./features.js";
 
 // ── Player event emitter — server.js subscribes for SSE push ──────────────
 export const playerEvents = new EventEmitter();
@@ -137,7 +137,7 @@ console.log(`[startup] mpv: ${MPV_CMD}`);
 
 const YTSEARCH_MAX = 30;
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const EQ_FREQS = [60, 230, 910, 3600, 12000];
+const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const ALLOWED_YT_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",
@@ -171,13 +171,26 @@ let currentVibe = "normal";
 let currentLoopOne = false;
 let currentLoudnorm = false;
 let currentEq = "";
-let currentEqBands = [0, 0, 0, 0, 0];
+let currentEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 let currentEqPreset = "flat";
 let currentAutoEqProfile = "off";
+let currentPreampDb = 0;         // -12..+12 dB
+let currentStereoBalance = 0;    // -1.0 (L) .. +1.0 (R)
+let currentMonoDownmix = false;
+let currentStereoWidth = 100;    // 0..200 %
+let currentHaasWidener = false;
+let currentSubBassBoost = 0;     // 0..100 %
+let currentVocalPresence = 0;    // 0..100 %
+let currentTubeWarmth = 0;       // 0..100 %
+let currentCompressorPunch = 0;  // 0..100 %
 let currentCrossfeed = false;
+let currentCrossfeedStrength = 55; // 10..100 %
 let currentVocalReduction = false;
+let currentVocalCutStrength = 85;  // 20..100 %
 let currentLofiCassette = false;
+let currentLofiGrit = 55;          // 10..100 %
 let currentOrbit8d = false;
+let currentOrbitSpeed = 0.22;      // 0.05..0.60 Hz
 let abLoop = { a: null, b: null };
 
 // Guards against stale plays, silent failures, and non-EOF end-file events
@@ -214,7 +227,13 @@ function buildAfArg(includeViz = true, safeFallback = false) {
     filters.push("lavfi=[dynaudnorm=f=150:g=15:p=0.9]");
   }
 
-  // 2. Independent vocal pitch shift (-12..+12 semitones)
+  // 2. Master Preamp Gain (-12..+12 dB)
+  if (Math.abs(currentPreampDb) >= 0.1) {
+    filters.push(`lavfi=[volume=${currentPreampDb.toFixed(1)}dB]`);
+    if (currentPreampDb > 0) needsLimiter = true;
+  }
+
+  // 3. Independent vocal pitch shift (-12..+12 semitones)
   if (Math.abs(currentPitchSemitones) >= 0.05) {
     const factor = Math.pow(2, currentPitchSemitones / 12);
     const rate = Math.max(16000, Math.min(192000, Math.round(48000 * factor)));
@@ -222,41 +241,100 @@ function buildAfArg(includeViz = true, safeFallback = false) {
     filters.push(`lavfi=[aresample=48000,asetrate=${rate},aresample=48000,atempo=${invTempo.toFixed(5)}]`);
   }
 
-  // 3. Adjustable multi-tap studio room reverb (Slowed + Reverb / Custom)
-  if (currentReverbMix > 0) {
-    const wet = Math.max(0.01, Math.min(1, currentReverbMix / 100));
-    const decay = Math.max(0.10, Math.min(0.90, currentReverbDecay));
-    const baseDelay = Math.max(20, Math.min(120, Math.round(currentReverbDelay)));
-    const d1 = baseDelay;
-    const d2 = Math.round(baseDelay * 1.68);
-    const d3 = Math.round(baseDelay * 2.45);
-    const k1 = Math.min(0.88, Math.max(0.05, wet * decay)).toFixed(2);
-    const k2 = Math.min(0.74, Math.max(0.04, wet * decay * 0.68)).toFixed(2);
-    const k3 = Math.min(0.60, Math.max(0.03, wet * decay * 0.42)).toFixed(2);
-    const inGain = (1 - wet * 0.22).toFixed(2);
-    const outGain = (0.88 + wet * 0.10).toFixed(2);
-    filters.push(`lavfi=[aecho=${inGain}:${outGain}:${d1}|${d2}|${d3}:${k1}|${k2}|${k3}]`);
-    needsLimiter = true;
-  }
-
   // 4. Pro Studio DSP Rack FX (skipped only if safeFallback is triggered after mpv rejects an exotic filter)
   if (!safeFallback) {
+    // 4a. Bass-preserving Karaoke Vocal Cut (keeps <170Hz kick & sub-bass intact while carving center vocal)
     if (currentVocalReduction) {
-      filters.push("lavfi=[stereotools=mlev=0.04:slev=1.15]");
+      const cutFrac = Math.max(0.2, Math.min(1, currentVocalCutStrength / 100));
+      const mlev = Math.max(0.02, (1 - cutFrac * 0.96)).toFixed(3);
+      const slev = (1.05 + cutFrac * 0.18).toFixed(2);
+      filters.push(
+        `lavfi=[aformat=channel_layouts=stereo,asplit=2[vc_lo][vc_hi];[vc_lo]lowpass=f=170[vc_b];[vc_hi]highpass=f=170,stereotools=mlev=${mlev}:slev=${slev}[vc_s];[vc_b][vc_s]amix=inputs=2:duration=shortest:normalize=0]`
+      );
       needsLimiter = true;
-    }
-    if (currentLofiCassette) {
-      filters.push("lavfi=[highpass=f=200,lowpass=f=4800,acrusher=bits=11:mode=log:aa=1,vibrato=f=1.6:d=0.06]");
-      needsLimiter = true;
-    }
-    if (currentOrbit8d) {
-      filters.push("lavfi=[apulsator=mode=sine:hz=0.14:amount=0.85:offset_l=0:offset_r=0.5]");
-    }
-    if (currentCrossfeed) {
-      filters.push("lavfi=[crossfeed]");
     }
 
-    // 5. AutoEQ Headphone Calibration (preamp + parametric peaking filters)
+    // 4b. Sub-Bass Enhancer (deep 75Hz punch without muddying vocals)
+    if (currentSubBassBoost > 0) {
+      const sbGain = (currentSubBassBoost * 0.105).toFixed(1);
+      filters.push(`lavfi=[bass=g=${sbGain}:f=75:w=0.65:t=q]`);
+      needsLimiter = true;
+    }
+
+    // 4c. Vocal Presence & Studio Air Boost (+2.9kHz presence + 9.5kHz air shelf)
+    if (currentVocalPresence > 0) {
+      const vpMid = (currentVocalPresence * 0.065).toFixed(1);
+      const vpAir = (currentVocalPresence * 0.045).toFixed(1);
+      filters.push(`lavfi=[equalizer=f=2900:width_type=q:w=1.2:g=${vpMid},treble=g=${vpAir}:f=9500:w=0.7:t=q]`);
+      needsLimiter = true;
+    }
+
+    // 4d. Tube Warmth / Analog Harmonic Saturation
+    if (currentTubeWarmth > 0) {
+      const tw = currentTubeWarmth / 100;
+      const bodyDb = (tw * 3.8).toFixed(1);
+      const compGain = (tw * 2.2).toFixed(1);
+      const silkLp = Math.round(18500 - tw * 5500);
+      filters.push(
+        `lavfi=[equalizer=f=200:width_type=q:w=0.9:g=${bodyDb},compand=attacks=0.008:decays=0.08:points=-80/-80|-30/-26|-12/-9.5|0/-1.5:soft-knee=6:gain=${compGain},lowpass=f=${silkLp}]`
+      );
+      needsLimiter = true;
+    }
+
+    // 4e. Studio Mastering Compressor / Punch
+    if (currentCompressorPunch > 0) {
+      const cp = currentCompressorPunch / 100;
+      const thr = Math.max(0.08, (0.55 - cp * 0.40)).toFixed(3);
+      const ratio = (1.5 + cp * 5.0).toFixed(2);
+      const makeup = (1.0 + cp * 0.85).toFixed(2);
+      filters.push(`lavfi=[acompressor=threshold=${thr}:ratio=${ratio}:attack=12:release=140:makeup=${makeup}]`);
+      needsLimiter = true;
+    }
+
+    // 4f. Lo-Fi Cassette (authentic tape bandlimit + wow/flutter + audible bit grit)
+    if (currentLofiCassette) {
+      const g = Math.max(0.1, Math.min(1, currentLofiGrit / 100));
+      const hpHz = Math.round(130 + g * 140);
+      const lpHz = Math.round(5800 - g * 3000);
+      const bits = Math.max(5.5, 11.5 - g * 5.2).toFixed(1);
+      const mix = (0.18 + g * 0.42).toFixed(2);
+      const vibD = (0.10 + g * 0.32).toFixed(2);
+      const vibF = (1.8 + g * 1.4).toFixed(2);
+      filters.push(
+        `lavfi=[highpass=f=${hpHz},lowpass=f=${lpHz},equalizer=f=900:width_type=q:w=1.0:g=2.4,acrusher=bits=${bits}:mix=${mix}:mode=log:aa=0.5,vibrato=f=${vibF}:d=${vibD}]`
+      );
+      needsLimiter = true;
+    }
+
+    // 4g. Stereo Widener (0..200%) & L/R Balance (-1..+1)
+    if (Math.abs(currentStereoWidth - 100) >= 1 || Math.abs(currentStereoBalance) >= 0.02) {
+      const slev = Math.max(0.016, currentStereoWidth / 100).toFixed(3);
+      const bal = Math.max(-1, Math.min(1, currentStereoBalance)).toFixed(2);
+      filters.push(`lavfi=[aformat=channel_layouts=stereo,stereotools=slev=${slev}:balance_out=${bal}]`);
+      if (currentStereoWidth > 110) needsLimiter = true;
+    }
+
+    // 4h. Haas Spatial Stereo Enhancer (micro-delayed right channel acoustic width)
+    if (currentHaasWidener && !currentMonoDownmix) {
+      filters.push("lavfi=[aformat=channel_layouts=stereo,haas=level_in=1:level_out=1:side_gain=1:middle_source=mid:left_delay=2.05:right_delay=12.5:right_gain=0.92]");
+      needsLimiter = true;
+    }
+
+    // 4i. BS2B Headphone Crossfeed (zero volume drop, selectable strength)
+    if (currentCrossfeed && !currentMonoDownmix) {
+      const cf = Math.max(0.1, Math.min(1, currentCrossfeedStrength / 100));
+      const str = (0.18 + cf * 0.72).toFixed(2);
+      filters.push(`lavfi=[aformat=channel_layouts=stereo,crossfeed=strength=${str}:range=0.65:slope=0.45:level_in=1:level_out=1]`);
+    }
+
+    // 4j. 8D Orbit (true 360-degree rotating azimuth + spatial room depth, selectable speed)
+    if (currentOrbit8d && !currentMonoDownmix) {
+      const hz = Math.max(0.05, Math.min(0.60, currentOrbitSpeed)).toFixed(2);
+      filters.push(`lavfi=[aformat=channel_layouts=stereo,apulsator=mode=sine:hz=${hz}:amount=0.96:offset_l=0:offset_r=0.5:level_in=1.18:level_out=1,aecho=0.88:0.86:36|68:0.22|0.14]`);
+      needsLimiter = true;
+    }
+
+    // 4k. AutoEQ Headphone Calibration (preamp + parametric peaking filters)
     if (currentAutoEqProfile && currentAutoEqProfile !== "off") {
       const prof = getAutoEqProfile(currentAutoEqProfile);
       if (prof && Array.isArray(prof.filters) && prof.filters.length > 0) {
@@ -277,12 +355,29 @@ function buildAfArg(includeViz = true, safeFallback = false) {
     }
   }
 
-  // 6. Equalizer (5-band parametric OR legacy raw filter string)
+  // 5. Adjustable multi-tap studio room reverb (Slowed + Reverb / Custom)
+  if (currentReverbMix > 0) {
+    const wet = Math.max(0.01, Math.min(1, currentReverbMix / 100));
+    const decay = Math.max(0.10, Math.min(0.90, currentReverbDecay));
+    const baseDelay = Math.max(20, Math.min(120, Math.round(currentReverbDelay)));
+    const d1 = baseDelay;
+    const d2 = Math.round(baseDelay * 1.68);
+    const d3 = Math.round(baseDelay * 2.45);
+    const k1 = Math.min(0.88, Math.max(0.05, wet * decay)).toFixed(2);
+    const k2 = Math.min(0.74, Math.max(0.04, wet * decay * 0.68)).toFixed(2);
+    const k3 = Math.min(0.60, Math.max(0.03, wet * decay * 0.42)).toFixed(2);
+    const inGain = (1 - wet * 0.22).toFixed(2);
+    const outGain = (0.88 + wet * 0.10).toFixed(2);
+    filters.push(`lavfi=[aecho=${inGain}:${outGain}:${d1}|${d2}|${d3}:${k1}|${k2}|${k3}]`);
+    needsLimiter = true;
+  }
+
+  // 6. 10-Band Parametric Equalizer (OR legacy raw filter string)
   const activeBands = [];
   for (let i = 0; i < EQ_FREQS.length; i++) {
     const gain = Number(currentEqBands[i]) || 0;
     if (gain !== 0) {
-      activeBands.push(`equalizer=f=${EQ_FREQS[i]}:width_type=o:w=1.2:g=${gain}`);
+      activeBands.push(`equalizer=f=${EQ_FREQS[i]}:width_type=o:w=1.0:g=${gain}`);
     }
   }
   if (activeBands.length > 0) {
@@ -292,12 +387,17 @@ function buildAfArg(includeViz = true, safeFallback = false) {
     filters.push(currentEq.trim());
   }
 
-  // 7. Safety soft-limiter when AutoEQ or heavy FX are active
-  if (needsLimiter && !safeFallback) {
-    filters.push("lavfi=[alimiter=limit=0.95]");
+  // 7. Mono Downmix (applied cleanly at the end of stereo processing)
+  if (currentMonoDownmix && !safeFallback) {
+    filters.push("lavfi=[aformat=channel_layouts=stereo,pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1]");
   }
 
-  // 8. ALWAYS append VIZ_AF last so live audio-frame telemetry stays active
+  // 8. Safety soft-limiter (level=disabled prevents auto-level pumping or vocal dimming!)
+  if (needsLimiter && !safeFallback) {
+    filters.push("lavfi=[alimiter=limit=0.95:level=disabled]");
+  }
+
+  // 9. ALWAYS append VIZ_AF last so live audio-frame telemetry stays active
   if (includeViz) {
     filters.push(VIZ_AF);
   }
@@ -1477,11 +1577,47 @@ export async function setAudioSettings({
   vibe,
   loudnorm,
   autoEqProfile,
+  preampDb,
+  stereoBalance,
+  monoDownmix,
+  stereoWidth,
+  haasWidener,
+  subBassBoost,
+  vocalPresence,
+  tubeWarmth,
+  compressorPunch,
   crossfeed,
+  crossfeedStrength,
   vocalReduction,
+  vocalCutStrength,
   lofiCassette,
-  orbit8d
+  lofiGrit,
+  orbit8d,
+  orbitSpeed,
+  resetDspRack
 } = {}) {
+  if (resetDspRack === true) {
+    currentPreampDb = 0;
+    currentStereoBalance = 0;
+    currentMonoDownmix = false;
+    currentStereoWidth = 100;
+    currentHaasWidener = false;
+    currentSubBassBoost = 0;
+    currentVocalPresence = 0;
+    currentTubeWarmth = 0;
+    currentCompressorPunch = 0;
+    currentCrossfeed = false;
+    currentCrossfeedStrength = 55;
+    currentVocalReduction = false;
+    currentVocalCutStrength = 85;
+    currentLofiCassette = false;
+    currentLofiGrit = 55;
+    currentOrbit8d = false;
+    currentOrbitSpeed = 0.22;
+    currentAutoEqProfile = "off";
+    currentLoudnorm = false;
+  }
+
   if (vibe === "slowed") {
     currentVibe = "slowed";
     currentSpeed = 0.85;
@@ -1506,10 +1642,6 @@ export async function setAudioSettings({
     currentReverbMix = 0;
     currentReverbDecay = 0.45;
     currentReverbDelay = 60;
-    currentCrossfeed = false;
-    currentVocalReduction = false;
-    currentLofiCassette = false;
-    currentOrbit8d = false;
   } else if (vibe === "custom") {
     currentVibe = "custom";
   }
@@ -1554,28 +1686,48 @@ export async function setAudioSettings({
     }
   }
 
-  if (typeof loudnorm === "boolean") {
-    currentLoudnorm = loudnorm;
+  if (typeof loudnorm === "boolean") currentLoudnorm = loudnorm;
+  if (typeof autoEqProfile === "string") currentAutoEqProfile = getAutoEqProfile(autoEqProfile).id;
+
+  if (preampDb !== undefined && preampDb !== null && Number.isFinite(Number(preampDb))) {
+    currentPreampDb = Math.round(Math.max(-12, Math.min(12, Number(preampDb))) * 10) / 10;
+  }
+  if (stereoBalance !== undefined && stereoBalance !== null && Number.isFinite(Number(stereoBalance))) {
+    currentStereoBalance = Math.round(Math.max(-1, Math.min(1, Number(stereoBalance))) * 100) / 100;
+  }
+  if (typeof monoDownmix === "boolean") currentMonoDownmix = monoDownmix;
+  if (stereoWidth !== undefined && stereoWidth !== null && Number.isFinite(Number(stereoWidth))) {
+    currentStereoWidth = Math.round(Math.max(0, Math.min(200, Number(stereoWidth))));
+  }
+  if (typeof haasWidener === "boolean") currentHaasWidener = haasWidener;
+  if (subBassBoost !== undefined && subBassBoost !== null && Number.isFinite(Number(subBassBoost))) {
+    currentSubBassBoost = Math.round(Math.max(0, Math.min(100, Number(subBassBoost))));
+  }
+  if (vocalPresence !== undefined && vocalPresence !== null && Number.isFinite(Number(vocalPresence))) {
+    currentVocalPresence = Math.round(Math.max(0, Math.min(100, Number(vocalPresence))));
+  }
+  if (tubeWarmth !== undefined && tubeWarmth !== null && Number.isFinite(Number(tubeWarmth))) {
+    currentTubeWarmth = Math.round(Math.max(0, Math.min(100, Number(tubeWarmth))));
+  }
+  if (compressorPunch !== undefined && compressorPunch !== null && Number.isFinite(Number(compressorPunch))) {
+    currentCompressorPunch = Math.round(Math.max(0, Math.min(100, Number(compressorPunch))));
   }
 
-  if (typeof autoEqProfile === "string") {
-    currentAutoEqProfile = getAutoEqProfile(autoEqProfile).id;
+  if (typeof crossfeed === "boolean") currentCrossfeed = crossfeed;
+  if (crossfeedStrength !== undefined && crossfeedStrength !== null && Number.isFinite(Number(crossfeedStrength))) {
+    currentCrossfeedStrength = Math.round(Math.max(10, Math.min(100, Number(crossfeedStrength))));
   }
-
-  if (typeof crossfeed === "boolean") {
-    currentCrossfeed = crossfeed;
+  if (typeof vocalReduction === "boolean") currentVocalReduction = vocalReduction;
+  if (vocalCutStrength !== undefined && vocalCutStrength !== null && Number.isFinite(Number(vocalCutStrength))) {
+    currentVocalCutStrength = Math.round(Math.max(20, Math.min(100, Number(vocalCutStrength))));
   }
-
-  if (typeof vocalReduction === "boolean") {
-    currentVocalReduction = vocalReduction;
+  if (typeof lofiCassette === "boolean") currentLofiCassette = lofiCassette;
+  if (lofiGrit !== undefined && lofiGrit !== null && Number.isFinite(Number(lofiGrit))) {
+    currentLofiGrit = Math.round(Math.max(10, Math.min(100, Number(lofiGrit))));
   }
-
-  if (typeof lofiCassette === "boolean") {
-    currentLofiCassette = lofiCassette;
-  }
-
-  if (typeof orbit8d === "boolean") {
-    currentOrbit8d = orbit8d;
+  if (typeof orbit8d === "boolean") currentOrbit8d = orbit8d;
+  if (orbitSpeed !== undefined && orbitSpeed !== null && Number.isFinite(Number(orbitSpeed))) {
+    currentOrbitSpeed = Math.round(Math.max(0.05, Math.min(0.60, Number(orbitSpeed))) * 100) / 100;
   }
 
   if (playerProcess && !playerProcess.killed) {
@@ -1598,10 +1750,23 @@ export async function setAudioSettings({
     vibe: currentVibe,
     loudnorm: currentLoudnorm,
     autoEqProfile: currentAutoEqProfile,
+    preampDb: currentPreampDb,
+    stereoBalance: currentStereoBalance,
+    monoDownmix: currentMonoDownmix,
+    stereoWidth: currentStereoWidth,
+    haasWidener: currentHaasWidener,
+    subBassBoost: currentSubBassBoost,
+    vocalPresence: currentVocalPresence,
+    tubeWarmth: currentTubeWarmth,
+    compressorPunch: currentCompressorPunch,
     crossfeed: currentCrossfeed,
+    crossfeedStrength: currentCrossfeedStrength,
     vocalReduction: currentVocalReduction,
+    vocalCutStrength: currentVocalCutStrength,
     lofiCassette: currentLofiCassette,
-    orbit8d: currentOrbit8d
+    lofiGrit: currentLofiGrit,
+    orbit8d: currentOrbit8d,
+    orbitSpeed: currentOrbitSpeed
   };
   playerEvents.emit("audio-settings-changed", out);
   return out;
@@ -1610,14 +1775,11 @@ export async function setAudioSettings({
 export async function setEq(input) {
   if (typeof input === "string") {
     currentEq = input.trim();
-    currentEqBands = [0, 0, 0, 0, 0];
+    currentEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     currentEqPreset = currentEq ? "custom" : "flat";
   } else if (input && typeof input === "object") {
-    if (Array.isArray(input.bands) && input.bands.length === 5) {
-      currentEqBands = input.bands.map(v => {
-        const n = Number(v);
-        return Number.isFinite(n) ? Math.max(-12, Math.min(12, Math.round(n * 10) / 10)) : 0;
-      });
+    if (Array.isArray(input.bands) && (input.bands.length === 10 || input.bands.length === 5)) {
+      currentEqBands = normalizeEq10Bands(input.bands);
       currentEq = typeof input.filters === "string" ? input.filters.trim() : "";
       if (typeof input.preset === "string" && input.preset.trim()) {
         currentEqPreset = input.preset.trim();
@@ -1626,7 +1788,7 @@ export async function setEq(input) {
       }
     } else if (typeof input.filters === "string") {
       currentEq = input.filters.trim();
-      currentEqBands = [0, 0, 0, 0, 0];
+      currentEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       currentEqPreset = (typeof input.preset === "string" && input.preset.trim())
         ? input.preset.trim()
         : (currentEq ? "custom" : "flat");
@@ -1634,12 +1796,12 @@ export async function setEq(input) {
       currentEqPreset = input.preset.trim() || "flat";
       if (currentEqPreset === "flat") {
         currentEq = "";
-        currentEqBands = [0, 0, 0, 0, 0];
+        currentEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       }
     }
   } else {
     currentEq = "";
-    currentEqBands = [0, 0, 0, 0, 0];
+    currentEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     currentEqPreset = "flat";
   }
 
@@ -1865,10 +2027,23 @@ export async function getStatus() {
     loopOne: currentLoopOne,
     loudnorm: currentLoudnorm,
     autoEqProfile: currentAutoEqProfile,
+    preampDb: currentPreampDb,
+    stereoBalance: currentStereoBalance,
+    monoDownmix: currentMonoDownmix,
+    stereoWidth: currentStereoWidth,
+    haasWidener: currentHaasWidener,
+    subBassBoost: currentSubBassBoost,
+    vocalPresence: currentVocalPresence,
+    tubeWarmth: currentTubeWarmth,
+    compressorPunch: currentCompressorPunch,
     crossfeed: currentCrossfeed,
+    crossfeedStrength: currentCrossfeedStrength,
     vocalReduction: currentVocalReduction,
+    vocalCutStrength: currentVocalCutStrength,
     lofiCassette: currentLofiCassette,
+    lofiGrit: currentLofiGrit,
     orbit8d: currentOrbit8d,
+    orbitSpeed: currentOrbitSpeed,
     bpm: fftAnalyzer.estimatedBpm,
     eqBands: [...currentEqBands],
     eqPreset: currentEqPreset,

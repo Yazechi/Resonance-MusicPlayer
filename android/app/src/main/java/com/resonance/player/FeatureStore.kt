@@ -16,6 +16,7 @@ class FeatureStore(context: Context) {
     private val featuresFile = File(context.filesDir, "track_features.json")
     private val localTracksFile = File(context.filesDir, "local_tracks.json")
     private val linerNotesFile = File(context.filesDir, "liner_notes_cache.json")
+    private val dspPresetsFile = File(context.filesDir, "dsp_presets.json")
 
     private val lock = Any()
 
@@ -47,6 +48,10 @@ class FeatureStore(context: Context) {
     var romanizationEnabled: Boolean
         get() = prefs.getBoolean("romanization_enabled", false)
         set(value) = prefs.edit().putBoolean("romanization_enabled", value).apply()
+
+    var queueFlowMode: String
+        get() = prefs.getString("queue_flow_mode", "default") ?: "default"
+        set(value) = prefs.edit().putString("queue_flow_mode", value.ifBlank { "default" }).apply()
 
     // ── Per-Track Audio DSP Memory ────────────────────────────────────────
     fun getTrackDsp(trackId: String): AudioDspSettings? {
@@ -85,19 +90,41 @@ class FeatureStore(context: Context) {
         put("eqPreset", d.eqPreset)
         put("eqBands", JSONArray().apply { d.eqBands.forEach { put(it) } })
         put("autoEqProfile", d.autoEqProfile)
+        put("preampDb", d.preampDb.toDouble())
+        put("stereoBalance", d.stereoBalance.toDouble())
+        put("monoDownmix", d.monoDownmix)
+        put("stereoWidth", d.stereoWidth)
+        put("haasWidener", d.haasWidener)
+        put("subBassBoost", d.subBassBoost)
+        put("vocalPresence", d.vocalPresence)
+        put("tubeWarmth", d.tubeWarmth)
+        put("compressorPunch", d.compressorPunch)
         put("crossfeed", d.crossfeed)
+        put("crossfeedStrength", d.crossfeedStrength)
         put("vocalReduction", d.vocalReduction)
+        put("vocalCutStrength", d.vocalCutStrength)
         put("lofiCassette", d.lofiCassette)
+        put("lofiGrit", d.lofiGrit)
         put("orbit8d", d.orbit8d)
+        put("orbitSpeed", d.orbitSpeed.toDouble())
         put("perTrackMemory", d.perTrackMemory)
     }
 
     fun jsonToDsp(o: JSONObject): AudioDspSettings {
-        val bands = IntArray(5)
         val bArr = o.optJSONArray("eqBands")
+        val bands = IntArray(10)
         if (bArr != null) {
-            for (i in 0 until minOf(5, bArr.length())) {
-                bands[i] = bArr.optInt(i, 0).coerceIn(-12, 12)
+            if (bArr.length() == 5) {
+                val b = IntArray(5) { bArr.optInt(it, 0).coerceIn(-12, 12) }
+                val mapped = intArrayOf(
+                    b[0], b[0], (b[0] + b[1]) / 2, b[1], (b[1] + b[2]) / 2,
+                    b[2], (b[2] + b[3]) / 2, b[3], (b[3] + b[4]) / 2, b[4]
+                )
+                mapped.copyInto(bands)
+            } else {
+                for (i in 0 until minOf(10, bArr.length())) {
+                    bands[i] = bArr.optInt(i, 0).coerceIn(-12, 12)
+                }
             }
         }
         return AudioDspSettings(
@@ -109,12 +136,85 @@ class FeatureStore(context: Context) {
             eqPreset = o.optString("eqPreset", "flat"),
             eqBands = bands,
             autoEqProfile = ResonanceDspProcessor.normalizeProfileId(o.optString("autoEqProfile", "off")),
+            preampDb = o.optDouble("preampDb", 0.0).toFloat().coerceIn(-12f, 12f),
+            stereoBalance = o.optDouble("stereoBalance", 0.0).toFloat().coerceIn(-1f, 1f),
+            monoDownmix = o.optBoolean("monoDownmix", false),
+            stereoWidth = o.optInt("stereoWidth", 100).coerceIn(0, 200),
+            haasWidener = o.optBoolean("haasWidener", false),
+            subBassBoost = o.optInt("subBassBoost", 0).coerceIn(0, 100),
+            vocalPresence = o.optInt("vocalPresence", 0).coerceIn(0, 100),
+            tubeWarmth = o.optInt("tubeWarmth", 0).coerceIn(0, 100),
+            compressorPunch = o.optInt("compressorPunch", 0).coerceIn(0, 100),
             crossfeed = o.optBoolean("crossfeed", false),
+            crossfeedStrength = o.optInt("crossfeedStrength", 55).coerceIn(10, 100),
             vocalReduction = o.optBoolean("vocalReduction", false),
+            vocalCutStrength = o.optInt("vocalCutStrength", 85).coerceIn(20, 100),
             lofiCassette = o.optBoolean("lofiCassette", false),
+            lofiGrit = o.optInt("lofiGrit", 55).coerceIn(10, 100),
             orbit8d = o.optBoolean("orbit8d", false),
+            orbitSpeed = o.optDouble("orbitSpeed", 0.22).toFloat().coerceIn(0.05f, 0.60f),
             perTrackMemory = o.optBoolean("perTrackMemory", perTrackAudioMemory)
         )
+    }
+
+    // ── Global Named User DSP Presets ─────────────────────────────────────
+    fun getDspPresets(): List<DspPreset> = synchronized(lock) {
+        if (!dspPresetsFile.exists()) return@synchronized emptyList()
+        try {
+            val arr = JSONArray(dspPresetsFile.readText())
+            val out = mutableListOf<DspPreset>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                if (id.isBlank()) continue
+                val name = o.optString("name", "")
+                if (name.isBlank()) continue
+                val sObj = o.optJSONObject("settings") ?: continue
+                out.add(DspPreset(id = id, name = name, settings = jsonToDsp(sObj), updatedAt = o.optLong("updatedAt", 0L)))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveDspPreset(name: String, settings: AudioDspSettings): DspPreset = synchronized(lock) {
+        val clean = name.trim().take(40).ifBlank { "Custom Rack" }
+        val existing = getDspPresets().toMutableList()
+        val idx = existing.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
+        val preset = DspPreset(
+            id = if (idx >= 0) existing[idx].id else "dsp_${System.currentTimeMillis()}",
+            name = clean,
+            settings = settings.copy(eqBands = settings.eqBands.copyOf()),
+            updatedAt = System.currentTimeMillis()
+        )
+        if (idx >= 0) existing[idx] = preset else existing.add(0, preset)
+        val trimmed = existing.take(30)
+        val arr = JSONArray()
+        for (p in trimmed) {
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("settings", dspToJson(p.settings))
+                put("updatedAt", p.updatedAt)
+            })
+        }
+        try { dspPresetsFile.writeText(arr.toString()) } catch (_: Exception) {}
+        preset
+    }
+
+    fun deleteDspPreset(id: String) = synchronized(lock) {
+        val existing = getDspPresets().filter { it.id != id }
+        val arr = JSONArray()
+        for (p in existing) {
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("settings", dspToJson(p.settings))
+                put("updatedAt", p.updatedAt)
+            })
+        }
+        try { dspPresetsFile.writeText(arr.toString()) } catch (_: Exception) {}
     }
 
     // ── Hot Cues (Pads 1..4 per track) ────────────────────────────────────
@@ -356,12 +456,13 @@ class FeatureStore(context: Context) {
         }
     }
 
-    // ── Liner Notes Cache ─────────────────────────────────────────────────
+    // ── Liner Notes Cache (Schema v2 — invalidates legacy unverified cache) ─
     fun getCachedLinerNotes(cacheKey: String): LinerNotes? {
         if (cacheKey.isBlank()) return null
         return synchronized(lock) {
             val root = readJsonObject(linerNotesFile)
             val o = root.optJSONObject(cacheKey) ?: return@synchronized null
+            if (o.optInt("schemaVersion", 1) < 2) return@synchronized null
             val tags = mutableListOf<String>()
             val tArr = o.optJSONArray("tags")
             if (tArr != null) {
@@ -373,11 +474,13 @@ class FeatureStore(context: Context) {
             LinerNotes(
                 title = o.optString("title", ""),
                 artist = o.optString("artist", ""),
+                artistEn = o.optString("artistEn", ""),
                 album = o.optString("album", ""),
                 releaseYear = o.optString("releaseYear", ""),
                 label = o.optString("label", ""),
                 tags = tags,
                 summary = o.optString("summary", ""),
+                summaryScope = o.optString("summaryScope", ""),
                 wikiUrl = o.optString("wikiUrl", ""),
                 source = o.optString("source", ""),
                 fetchedAt = o.optLong("fetchedAt", 0L)
@@ -390,13 +493,16 @@ class FeatureStore(context: Context) {
         synchronized(lock) {
             val root = readJsonObject(linerNotesFile)
             root.put(cacheKey, JSONObject().apply {
+                put("schemaVersion", 2)
                 put("title", notes.title)
                 put("artist", notes.artist)
+                put("artistEn", notes.artistEn)
                 put("album", notes.album)
                 put("releaseYear", notes.releaseYear)
                 put("label", notes.label)
                 put("tags", JSONArray().apply { notes.tags.forEach { put(it) } })
                 put("summary", notes.summary)
+                put("summaryScope", notes.summaryScope)
                 put("wikiUrl", notes.wikiUrl)
                 put("source", notes.source)
                 put("fetchedAt", notes.fetchedAt)

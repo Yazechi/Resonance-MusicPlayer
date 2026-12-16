@@ -47,13 +47,51 @@ data class AudioDspSettings(
     val reverbMix: Int = 0,        // 0..100
     val vibe: String = "normal",   // normal | slowed | nightcore | custom
     val eqPreset: String = "flat",
-    val eqBands: IntArray = intArrayOf(0, 0, 0, 0, 0), // -12..+12 dB
+    val eqBands: IntArray = IntArray(10), // 10-band: 32,64,125,250,500,1k,2k,4k,8k,16k Hz (-12..+12 dB)
     val autoEqProfile: String = "off",
+    val preampDb: Float = 0f,          // -12..+12 dB
+    val stereoBalance: Float = 0f,     // -1.0 (L) .. +1.0 (R)
+    val monoDownmix: Boolean = false,
+    val stereoWidth: Int = 100,        // 0..200 %
+    val haasWidener: Boolean = false,
+    val subBassBoost: Int = 0,         // 0..100 %
+    val vocalPresence: Int = 0,        // 0..100 %
+    val tubeWarmth: Int = 0,           // 0..100 %
+    val compressorPunch: Int = 0,      // 0..100 %
     val crossfeed: Boolean = false,
+    val crossfeedStrength: Int = 55,   // 10..100 %
     val vocalReduction: Boolean = false,
+    val vocalCutStrength: Int = 85,    // 20..100 %
     val lofiCassette: Boolean = false,
+    val lofiGrit: Int = 55,            // 10..100 %
     val orbit8d: Boolean = false,
+    val orbitSpeed: Float = 0.22f,     // 0.05..0.60 Hz
     val perTrackMemory: Boolean = true
+)
+
+data class DspPreset(
+    val id: String,
+    val name: String,
+    val settings: AudioDspSettings,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class LyricCardConfig(
+    val aspectRatio: String = "4:5",       // "4:5" | "1:1" | "9:16"
+    val themeId: String = "obsidian",      // obsidian | signal | archival | midnight | emerald | rose | artblur | palette
+    val accentHex: String = "",            // empty = theme/palette auto
+    val fontStyle: String = "display",     // display | serif | mono | sans
+    val fontSizeSp: Int = 50,              // 34..66
+    val align: String = "left",            // left | center | right
+    val includeRomanization: Boolean = false,
+    val showArtwork: Boolean = true,
+    val showBpmBadge: Boolean = true,
+    val showBrandFooter: Boolean = true,
+    val showFrame: Boolean = true,
+    val showQuoteAccent: Boolean = true,
+    val customQuoteText: String = "",
+    val customNote: String = "",
+    val bgDimPct: Int = 55
 )
 
 data class SponsorSegment(
@@ -80,11 +118,13 @@ data class TrackSonicFeatures(
 data class LinerNotes(
     val title: String,
     val artist: String,
+    val artistEn: String = "",
     val album: String = "",
     val releaseYear: String = "",
     val label: String = "",
     val tags: List<String> = emptyList(),
     val summary: String = "",
+    val summaryScope: String = "", // "track" | "artist" | "album" | ""
     val wikiUrl: String = "",
     val source: String = "",
     val fetchedAt: Long = System.currentTimeMillis()

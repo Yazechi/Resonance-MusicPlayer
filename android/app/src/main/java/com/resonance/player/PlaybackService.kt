@@ -868,18 +868,9 @@ class PlaybackService : MediaSessionService() {
         val safeSpeed = settings.speed.coerceIn(0.5f, 2.0f)
         exo.playbackParameters = PlaybackParameters(safeSpeed, effectivePitch)
 
+        // 10-band studio parametric EQ is handled cleanly in ResonanceDspProcessor on PCM (disable legacy OEM 5-band Equalizer to prevent double-EQ)
         try {
-            equalizer?.let { eq ->
-                val numBands = eq.numberOfBands.toInt()
-                val range = eq.bandLevelRange
-                val minLvl = range[0].toInt()
-                val maxLvl = range[1].toInt()
-                for (b in 0 until min(numBands, settings.eqBands.size)) {
-                    val mb = (settings.eqBands[b] * 100).coerceIn(minLvl, maxLvl).toShort()
-                    eq.setBandLevel(b.toShort(), mb)
-                }
-                eq.enabled = settings.eqBands.any { it != 0 }
-            }
+            equalizer?.enabled = false
         } catch (_: Exception) {}
 
         try {
