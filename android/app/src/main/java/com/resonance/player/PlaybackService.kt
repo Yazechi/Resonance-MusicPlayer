@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -139,6 +140,18 @@ class ResonanceAudioTap : BaseAudioProcessor() {
     private var lastRawSnareFlux = 0f
     private var lastRawHatFlux = 0f
 
+    // Live 24-slot kick timestamp IOI BPM estimator (folded into 65..185 BPM) + sonic running averages
+    private val kickTimes = LongArray(24)
+    private var kickTimeIdx = 0
+    private var kickTimeCount = 0
+    private val bpmHist = FloatArray(121) // index 0 = 65 BPM .. index 120 = 185 BPM
+    @Volatile private var estimatedBpm = 0
+    @Volatile private var bpmConfidence = 0f
+    @Volatile private var sonicSamples = 0
+    private var sonicEnergySum = 0.0
+    private var sonicBrightSum = 0.0
+    private var sonicBassSum = 0.0
+
     init {
         rebuildBandBins(sampleRate)
     }
@@ -259,8 +272,76 @@ class ResonanceAudioTap : BaseAudioProcessor() {
         lastRawKickFlux = 0f
         lastRawSnareFlux = 0f
         lastRawHatFlux = 0f
+        kickTimes.fill(0L)
+        kickTimeIdx = 0
+        kickTimeCount = 0
+        bpmHist.fill(0f)
+        estimatedBpm = 0
+        bpmConfidence = 0f
+        sonicSamples = 0
+        sonicEnergySum = 0.0
+        sonicBrightSum = 0.0
+        sonicBassSum = 0.0
         writeTotalFrames = 0L
         latestFrame = VizFrame()
+    }
+
+    fun getRunningSonicFeatures(): TrackSonicFeatures {
+        val n = max(1, sonicSamples)
+        return TrackSonicFeatures(
+            bpm = estimatedBpm,
+            energy = (sonicEnergySum / n).toFloat().coerceIn(0f, 1f),
+            brightness = (sonicBrightSum / n).toFloat().coerceIn(0f, 1f),
+            bass = (sonicBassSum / n).toFloat().coerceIn(0f, 1f),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun recordKickAndEstimateBpm(nowMs: Long) {
+        kickTimes[kickTimeIdx] = nowMs
+        kickTimeIdx = (kickTimeIdx + 1) % kickTimes.size
+        if (kickTimeCount < kickTimes.size) kickTimeCount++
+        if (kickTimeCount < 6) return
+
+        bpmHist.fill(0f)
+        var pairs = 0
+        for (i in 0 until kickTimeCount) {
+            val tA = kickTimes[i]
+            if (tA <= 0L) continue
+            for (j in i + 1 until kickTimeCount) {
+                val tB = kickTimes[j]
+                if (tB <= 0L) continue
+                val dt = abs(tA - tB)
+                if (dt < 220L || dt > 2200L) continue
+                var bpm = 60_000.0 / dt.toDouble()
+                while (bpm < 65.0) bpm *= 2.0
+                while (bpm > 185.0) bpm *= 0.5
+                val bin = (bpm - 65.0).toInt().coerceIn(0, 120)
+                bpmHist[bin] += 1.0f
+                if (bin > 0) bpmHist[bin - 1] += 0.5f
+                if (bin < 120) bpmHist[bin + 1] += 0.5f
+                pairs++
+            }
+        }
+        if (pairs < 4) return
+
+        var bestBin = 0
+        var bestVal = 0f
+        var totalVal = 0f
+        for (b in bpmHist.indices) {
+            val v = bpmHist[b]
+            totalVal += v
+            if (v > bestVal) {
+                bestVal = v
+                bestBin = b
+            }
+        }
+        val candBpm = 65 + bestBin
+        val conf = if (totalVal > 0f) (bestVal / (totalVal * 0.25f)).coerceIn(0f, 1f) else 0f
+        if (conf >= 0.28f) {
+            estimatedBpm = if (estimatedBpm == 0) candBpm else ((estimatedBpm * 3 + candBpm) / 4)
+            bpmConfidence = conf
+        }
     }
 
     /**
@@ -402,6 +483,7 @@ class ResonanceAudioTap : BaseAudioProcessor() {
             if (kickHit > 0f) {
                 lastKickAt = now
                 kickPulse = max(kickPulse, kickHit)
+                recordKickAndEstimateBpm(now)
             } else {
                 kickPulse *= 0.84f.pow(decaySteps)
             }
@@ -493,6 +575,13 @@ class ResonanceAudioTap : BaseAudioProcessor() {
         val hihatOut = (hihatZone + hatPulse * 0.30f).coerceIn(0f, 1f)
         val flux = ((lastRawKickFlux + lastRawSnareFlux * 2f + lastRawHatFlux * 3f) * 18f).coerceIn(0f, 1f)
 
+        // Accumulate lightweight running sonic features for Flow Sequencer
+        val normBright = (centroid / 4500f).coerceIn(0f, 1f)
+        sonicEnergySum += rms.toDouble()
+        sonicBrightSum += normBright.toDouble()
+        sonicBassSum += bassOut.toDouble()
+        sonicSamples++
+
         val frame = VizFrame(
             rms = rms,
             peak = peak,
@@ -515,7 +604,9 @@ class ResonanceAudioTap : BaseAudioProcessor() {
             beat = beat,
             centroid = centroid,
             bands = bandsOut,
-            wave = waveOut
+            wave = waveOut,
+            bpm = estimatedBpm,
+            bpmConfidence = bpmConfidence
         )
         latestFrame = frame
         return frame
@@ -591,7 +682,10 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var equalizer: Equalizer? = null
     private var reverb: PresetReverb? = null
+    val dspProcessor = ResonanceDspProcessor()
     val audioTap = ResonanceAudioTap()
+    val atmosphereEngine = AtmosphereEngine()
+    private var lastSubtitleKey: String = ""
 
     companion object {
         @Volatile
@@ -620,7 +714,7 @@ class PlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(audioTap))
+                    .setAudioProcessors(arrayOf(dspProcessor, audioTap))
                     .build()
             }
         }
@@ -681,16 +775,53 @@ class PlaybackService : MediaSessionService() {
         player?.seekTo(clamped)
     }
 
+    fun setCrossfadeVolume(vol: Float) {
+        player?.volume = vol.coerceIn(0f, 1f)
+    }
+
+    fun updateMediaSubtitle(track: Track, bpm: Int) {
+        val exo = player ?: return
+        val vibeLabel = when (currentDsp.vibe) {
+            "slowed" -> "Slowed+Rev"
+            "nightcore" -> "Nightcore"
+            else -> if (currentDsp.autoEqProfile != "off") ResonanceDspProcessor.findProfile(currentDsp.autoEqProfile).name else ""
+        }
+        val subtitle = buildList {
+            if (vibeLabel.isNotBlank()) add(vibeLabel)
+            if (bpm > 0) add("$bpm BPM")
+        }.joinToString(" · ")
+        val key = "${track.id}::$subtitle"
+        if (key == lastSubtitleKey) return
+        lastSubtitleKey = key
+        try {
+            val cur = exo.currentMediaItem ?: return
+            if (cur.mediaId != track.id) return
+            val updatedMeta = cur.mediaMetadata.buildUpon()
+                .setSubtitle(subtitle.ifBlank { null })
+                .build()
+            exo.replaceMediaItem(exo.currentMediaItemIndex, cur.buildUpon().setMediaMetadata(updatedMeta).build())
+        } catch (_: Exception) {
+        }
+    }
+
     fun playStream(track: Track, stream: ResolvedStream) {
         val exo = player ?: return
         audioTap.resetState()
         audioTap.setAnchorPosition(0L)
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        lastSubtitleKey = ""
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(stream.userAgent)
             .setDefaultRequestProperties(mapOf("Accept-Encoding" to "identity"))
             .setConnectTimeoutMs(12000)
             .setReadTimeoutMs(15000)
             .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+
+        val vibeTag = when (currentDsp.vibe) {
+            "slowed" -> "Slowed+Rev"
+            "nightcore" -> "Nightcore"
+            else -> if (track.source == "local") "Local Audio" else null
+        }
 
         val item = MediaItem.Builder()
             .setMediaId(track.id)
@@ -699,6 +830,7 @@ class PlaybackService : MediaSessionService() {
                 MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.uploader)
+                    .setSubtitle(vibeTag)
                     .setArtworkUri(if (track.thumbnail.isNotBlank()) Uri.parse(track.thumbnail) else null)
                     .build()
             )
@@ -708,6 +840,7 @@ class PlaybackService : MediaSessionService() {
         exo.setMediaSource(source)
         exo.prepare()
         applyDspSettings(currentDsp)
+        exo.volume = 1f
         exo.playWhenReady = true
     }
 
@@ -726,6 +859,7 @@ class PlaybackService : MediaSessionService() {
 
     fun applyDspSettings(settings: AudioDspSettings) {
         currentDsp = settings
+        dspProcessor.updateSettings(settings)
         val exo = player ?: return
 
         val semitoneFactor = 2.0.pow(settings.pitchSemitones / 12.0).toFloat()
@@ -766,6 +900,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        try { atmosphereEngine.release() } catch (_: Exception) {}
         try { equalizer?.release() } catch (_: Exception) {}
         try { reverb?.release() } catch (_: Exception) {}
         mediaSession?.run {

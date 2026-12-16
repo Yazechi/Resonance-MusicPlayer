@@ -6,7 +6,10 @@ data class Track(
     val uploader: String,
     val duration: String = "",
     val durationSeconds: Int = 0,
-    val thumbnail: String = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
+    val thumbnail: String = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
+    val source: String = "youtube", // "youtube" | "local"
+    val localUri: String = "",
+    val offlinePath: String = ""
 )
 
 data class Playlist(
@@ -44,7 +47,67 @@ data class AudioDspSettings(
     val reverbMix: Int = 0,        // 0..100
     val vibe: String = "normal",   // normal | slowed | nightcore | custom
     val eqPreset: String = "flat",
-    val eqBands: IntArray = intArrayOf(0, 0, 0, 0, 0) // -12..+12 dB
+    val eqBands: IntArray = intArrayOf(0, 0, 0, 0, 0), // -12..+12 dB
+    val autoEqProfile: String = "off",
+    val crossfeed: Boolean = false,
+    val vocalReduction: Boolean = false,
+    val lofiCassette: Boolean = false,
+    val orbit8d: Boolean = false,
+    val perTrackMemory: Boolean = true
+)
+
+data class SponsorSegment(
+    val startSec: Double,
+    val endSec: Double,
+    val category: String,
+    val uuid: String = ""
+)
+
+data class CuePoint(
+    val pad: Int, // 1..4
+    val timeSec: Double,
+    val note: String = ""
+)
+
+data class TrackSonicFeatures(
+    val bpm: Int = 0,
+    val energy: Float = 0.5f,
+    val brightness: Float = 0.5f,
+    val bass: Float = 0.5f,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class LinerNotes(
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val releaseYear: String = "",
+    val label: String = "",
+    val tags: List<String> = emptyList(),
+    val summary: String = "",
+    val wikiUrl: String = "",
+    val source: String = "",
+    val fetchedAt: Long = System.currentTimeMillis()
+)
+
+data class AtmosphereState(
+    val enabled: Boolean = false,
+    val rain: Float = 0f,
+    val vinyl: Float = 0f,
+    val brown: Float = 0f,
+    val fireplace: Float = 0f,
+    val cafe: Float = 0f
+) {
+    fun hasAnyActiveLayer(): Boolean =
+        enabled && (rain > 0.005f || vinyl > 0.005f || brown > 0.005f || fireplace > 0.005f || cafe > 0.005f)
+}
+
+data class SmartMix(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val tracks: List<Track>
 )
 
 data class AiSuggestion(
@@ -86,7 +149,9 @@ data class VizFrame(
     val beat: Float = 0f,
     val centroid: Float = 0f,
     val bands: FloatArray = FloatArray(32),
-    val wave: FloatArray = FloatArray(64)
+    val wave: FloatArray = FloatArray(64),
+    val bpm: Int = 0,
+    val bpmConfidence: Float = 0f
 )
 
 data class TopTrackStat(
