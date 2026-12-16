@@ -1,14 +1,17 @@
 import express from "express";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import "dotenv/config";
 import {
+  YT_CMD,
   play,
   pause,
   resume,
   stop,
   setVolume,
   getVolume,
+  setFadeGain,
   setMute,
   setLoopOne,
   setAudioSettings,
@@ -16,6 +19,9 @@ import {
   setAbLoop,
   importPlaylistUrl,
   getStatus,
+  getEstimatedMpvPos,
+  getRunningSonicFeatures,
+  getCurrentBpm,
   search,
   seek,
   related,
@@ -36,14 +42,49 @@ import {
   reorderTrack,
   exportPlaylistM3U,
   listFavorites,
-  toggleFavorite
+  toggleFavorite,
+  exportLibraryState,
+  mergeLibraryState
 } from "./playlist.js";
+import {
+  AUTO_EQ_PROFILES,
+  getFeatureSettings,
+  updateFeatureSettings,
+  getHotCues,
+  getAllHotCues,
+  setHotCue,
+  deleteHotCue,
+  mergeHotCues,
+  getTrackAudioMemory,
+  setTrackAudioMemory,
+  deleteTrackAudioMemory,
+  getAllTrackFeatures,
+  setTrackFeature,
+  mergeTrackFeatures,
+  getSponsorSegments,
+  getSongLore,
+  buildSmartMixes,
+  pickVaultDiggerOrder,
+  sequenceTracksByFlow,
+  listLocalFiles,
+  addLocalFiles,
+  scanLocalFolder,
+  removeLocalFile,
+  listOfflineCachedIds,
+  listOfflineCachedTracks,
+  cacheYoutubeTrack,
+  deleteOfflineCache,
+  getLanUrls,
+  generateQrSvg
+} from "./features.js";
+import * as integrations from "./integrations.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
 app.disable("etag");
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || "0.0.0.0";
 
 app.use(express.json({ limit: "2mb" }));
 
@@ -61,8 +102,18 @@ function sendError(res, error, status = 500) {
   res.status(status).json({ ok: false, error: error.message || String(error) });
 }
 
-// Simple in-memory queue kept server-side for optional sync with clients
+// Simple in-memory queue kept server-side for optional sync with clients & Resonance Link
 let serverQueue = [];
+let serverQueueIndex = -1;
+
+// Active playback session state for SponsorBlock, Crossfade, Sonic Fingerprint, & Integrations
+let activeTrackMeta = null;
+let activeTrackStartedAt = 0;
+let activeSponsorSegments = [];
+let skippedSegmentUuids = new Set();
+let crossfadeTriggeredForTrack = null;
+let sonicSavedForTrack = null;
+let lastRpcBpm = null;
 
 // ── SSE Client Registry ───────────────────────────────────────────────────
 const sseClients = new Set();
@@ -197,8 +248,17 @@ function startSleepTimer({ mode, minutes } = {}) {
   return state;
 }
 
-// Central player event routing for SSE & track-mode sleep timer
+// Central player event routing for SSE, track-mode sleep timer, SponsorBlock, Crossfade & Integrations
 playerEvents.on("track-ended", async () => {
+  activeTrackMeta = null;
+  activeSponsorSegments = [];
+  skippedSegmentUuids.clear();
+  crossfadeTriggeredForTrack = null;
+  sonicSavedForTrack = null;
+  lastRpcBpm = null;
+  setFadeGain(1.0).catch(() => {});
+  integrations.onTrackStopped();
+
   if (sleepTimer.active && sleepTimer.mode === "track") {
     clearSleepTimers(false);
     try { await stop(); } catch {}
@@ -208,9 +268,200 @@ playerEvents.on("track-ended", async () => {
   broadcastSse("track-ended", {});
 });
 
-playerEvents.on("track-started", (data) => {
+playerEvents.on("track-started", async (data) => {
+  const meta = data?.meta || null;
+  activeTrackMeta = meta;
+  activeTrackStartedAt = Date.now();
+  activeSponsorSegments = [];
+  skippedSegmentUuids.clear();
+  crossfadeTriggeredForTrack = null;
+  sonicSavedForTrack = null;
+  lastRpcBpm = null;
   broadcastSse("track-started", data);
+
+  const settings = getFeatureSettings();
+
+  // Auto-apply Per-Track Audio Memory when enabled
+  if (settings.perTrackAudioMemory && meta?.id) {
+    const mem = getTrackAudioMemory(meta.id);
+    if (mem) {
+      try {
+        const applied = await setAudioSettings({
+          speed: mem.speed,
+          pitchCorrection: mem.pitchCorrection,
+          pitchSemitones: mem.pitchSemitones,
+          reverbMix: mem.reverbMix,
+          reverbDelay: mem.reverbDelay,
+          reverbDecay: mem.reverbDecay,
+          vibe: mem.vibe || "custom",
+          loudnorm: mem.loudnorm,
+          autoEqProfile: mem.autoEqProfile,
+          crossfeed: mem.crossfeed,
+          vocalReduction: mem.vocalReduction,
+          lofiCassette: mem.lofiCassette,
+          orbit8d: mem.orbit8d
+        });
+        if (Array.isArray(mem.eqBands) && mem.eqBands.length === 5) {
+          await setEq({ bands: mem.eqBands, preset: mem.eqPreset || "custom" });
+        }
+        broadcastSse("audio-memory-applied", { trackId: meta.id, settings: { ...applied, eqBands: mem.eqBands, eqPreset: mem.eqPreset } });
+      } catch {}
+    }
+  }
+
+  // Fetch SponsorBlock segments in background for 11-char YouTube IDs
+  if (meta?.id && /^[A-Za-z0-9_-]{11}$/.test(meta.id)) {
+    getSponsorSegments(meta.id).then((segs) => {
+      if (activeTrackMeta?.id === meta.id) {
+        activeSponsorSegments = segs;
+        broadcastSse("sponsorblock-segments", { trackId: meta.id, segments: segs });
+      }
+    }).catch(() => {});
+  }
+
+  // Notify Discord RPC & ListenBrainz
+  getStatus().then((st) => {
+    if (activeTrackMeta?.id === meta?.id) {
+      integrations.onTrackStarted({ meta, audioStatus: st, bpm: getCurrentBpm(), positionSec: 0 });
+    }
+  }).catch(() => {
+    integrations.onTrackStarted({ meta, audioStatus: {}, bpm: null, positionSec: 0 });
+  });
 });
+
+playerEvents.on("track-paused", () => {
+  integrations.onTrackPaused();
+});
+
+playerEvents.on("track-resumed", async ({ meta } = {}) => {
+  const st = await getStatus().catch(() => null);
+  integrations.onTrackResumed({
+    meta: meta || activeTrackMeta,
+    audioStatus: st || {},
+    bpm: getCurrentBpm(),
+    positionSec: st?.position || 0
+  });
+});
+
+playerEvents.on("track-stopped", () => {
+  activeTrackMeta = null;
+  activeSponsorSegments = [];
+  skippedSegmentUuids.clear();
+  crossfadeTriggeredForTrack = null;
+  sonicSavedForTrack = null;
+  lastRpcBpm = null;
+  integrations.onTrackStopped();
+});
+
+playerEvents.on("track-seeked", async ({ position, meta } = {}) => {
+  const st = await getStatus().catch(() => null);
+  if (st?.status === "playing") {
+    integrations.onAudioContextUpdated({
+      meta: meta || activeTrackMeta,
+      audioStatus: st,
+      bpm: getCurrentBpm(),
+      positionSec: position || 0,
+      playing: true
+    });
+  }
+});
+
+playerEvents.on("audio-settings-changed", async () => {
+  const st = await getStatus().catch(() => null);
+  if (st?.status === "playing" && activeTrackMeta) {
+    integrations.onAudioContextUpdated({
+      meta: activeTrackMeta,
+      audioStatus: st,
+      bpm: getCurrentBpm(),
+      positionSec: st.position || 0,
+      playing: true
+    });
+  }
+});
+
+// ── Background Playback Engine: SponsorBlock Auto-Skip, Smooth Crossfade, Sonic Fingerprint ─
+let engineTickBusy = false;
+setInterval(async () => {
+  if (engineTickBusy || !activeTrackMeta) return;
+  engineTickBusy = true;
+  try {
+    const st = await getStatus();
+    if (st.status !== "playing" || !st.meta) return;
+
+    const pos = typeof st.position === "number" ? st.position : getEstimatedMpvPos();
+    const dur = typeof st.durationSeconds === "number" ? st.durationSeconds : null;
+    const abActive = st.abLoop && st.abLoop.a !== null && st.abLoop.b !== null;
+    const settings = getFeatureSettings();
+
+    // 1. SponsorBlock Auto-Skip (paused when A-B loop is active)
+    if (settings.sponsorBlockEnabled && !abActive && typeof pos === "number" && activeSponsorSegments.length > 0) {
+      for (const seg of activeSponsorSegments) {
+        const key = seg.uuid || `${seg.start}-${seg.end}`;
+        if (skippedSegmentUuids.has(key)) continue;
+        if (pos >= seg.start && pos < seg.end - 0.8) {
+          skippedSegmentUuids.add(key);
+          const targetEnd = dur ? Math.min(dur - 0.5, seg.end) : seg.end;
+          if (targetEnd > pos + 0.4) {
+            await seek(targetEnd).catch(() => {});
+            broadcastSse("sponsorblock-skipped", {
+              trackId: st.meta.id,
+              category: seg.category,
+              from: seg.start,
+              to: targetEnd
+            });
+          }
+          break;
+        }
+      }
+    }
+
+    // 2. Smooth Crossfade ramp over final crossfadeSec seconds (never mutates user volume!)
+    const cfSec = Number(settings.crossfadeSec) || 0;
+    if (cfSec > 0 && !st.loopOne && !abActive && typeof pos === "number" && typeof dur === "number" && dur > cfSec + 10) {
+      const rem = dur - pos;
+      if (rem > 0 && rem <= cfSec) {
+        const gain = Math.max(0.06, Math.min(1, rem / cfSec));
+        await setFadeGain(gain).catch(() => {});
+        if (rem <= 0.55 && crossfadeTriggeredForTrack !== st.meta.id) {
+          crossfadeTriggeredForTrack = st.meta.id;
+          broadcastSse("crossfade-advance", { trackId: st.meta.id, remainingSec: rem });
+        }
+      } else if (rem > cfSec + 1) {
+        await setFadeGain(1.0).catch(() => {});
+      }
+    }
+
+    // 3. Auto-save 4D Sonic Fingerprint after >= 15s of playback
+    if (st.meta.id && sonicSavedForTrack !== st.meta.id && Date.now() - activeTrackStartedAt >= 15000) {
+      const summary = getRunningSonicFeatures();
+      if (summary && summary.frames >= 80) {
+        sonicSavedForTrack = st.meta.id;
+        setTrackFeature(st.meta.id, {
+          bpm: summary.bpm,
+          energy: summary.energy,
+          brightness: summary.brightness,
+          bass: summary.bass
+        });
+      }
+    }
+
+    // 4. Refresh Discord RPC once live BPM locks in
+    const liveBpm = getCurrentBpm();
+    if (liveBpm && (!lastRpcBpm || Math.abs(liveBpm - lastRpcBpm) >= 6)) {
+      lastRpcBpm = liveBpm;
+      integrations.onAudioContextUpdated({
+        meta: st.meta,
+        audioStatus: st,
+        bpm: liveBpm,
+        positionSec: typeof pos === "number" ? pos : 0,
+        playing: true
+      });
+    }
+  } catch {
+  } finally {
+    engineTickBusy = false;
+  }
+}, 400).unref();
 
 // ── Lyrics In-Memory Cache (30-min TTL, max 200 entries) ──────────────────
 const lyricsCache = new Map();
@@ -351,7 +602,12 @@ app.post("/api/audio-settings", async (req, res) => {
       reverbDecay,
       reverbDelay,
       vibe,
-      loudnorm
+      loudnorm,
+      autoEqProfile,
+      crossfeed,
+      vocalReduction,
+      lofiCassette,
+      orbit8d
     } = req.body || {};
     const result = await setAudioSettings({
       speed,
@@ -361,7 +617,12 @@ app.post("/api/audio-settings", async (req, res) => {
       reverbDecay,
       reverbDelay,
       vibe,
-      loudnorm
+      loudnorm,
+      autoEqProfile,
+      crossfeed,
+      vocalReduction,
+      lofiCassette,
+      orbit8d
     });
     res.json({ ok: true, result });
   } catch (err) {
@@ -793,15 +1054,18 @@ app.get("/api/lyrics", async (req, res) => {
 // ── Queue Sync Routes ─────────────────────────────────────────────────────
 
 app.get("/api/queue", (_req, res) => {
-  res.json({ ok: true, queue: serverQueue });
+  res.json({ ok: true, queue: serverQueue, queueIndex: serverQueueIndex });
 });
 
 app.post("/api/queue/sync", (req, res) => {
   try {
-    const { queue } = req.body || {};
+    const { queue, queueIndex } = req.body || {};
     if (!Array.isArray(queue)) return sendError(res, new Error("queue array is required"), 400);
     serverQueue = queue;
-    res.json({ ok: true, queue: serverQueue });
+    if (typeof queueIndex === "number" && Number.isFinite(queueIndex)) {
+      serverQueueIndex = Math.max(-1, Math.min(queue.length - 1, Math.round(queueIndex)));
+    }
+    res.json({ ok: true, queue: serverQueue, queueIndex: serverQueueIndex });
   } catch (err) {
     sendError(res, err);
   }
@@ -973,11 +1237,455 @@ app.patch("/api/playlists/:id/tracks/:trackId/reorder", (req, res) => {
   } catch (err) { sendError(res, err, 404); }
 });
 
+// ── Zero-Gemini Pro Feature Routes ────────────────────────────────────────
+
+// 1. Same-Origin YouTube Artwork Proxy (avoids Canvas CORS taint for Shareable Lyric Cards)
+app.get("/api/artwork/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+    return sendError(res, new Error("Invalid YouTube ID"), 400);
+  }
+  const urls = [
+    `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`,
+    `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+  ];
+  for (const url of urls) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
+      const r = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        res.setHeader("Content-Type", r.headers.get("content-type") || "image/jpeg");
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        return res.send(buf);
+      }
+    } catch {}
+  }
+  return sendError(res, new Error("Artwork not available"), 404);
+});
+
+// 2. SponsorBlock Segments
+app.get("/api/sponsorblock/:videoId", async (req, res) => {
+  try {
+    const segments = await getSponsorSegments(req.params.videoId);
+    res.json({ ok: true, segments });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// 3. Hot Cue Pads (1..4)
+app.get("/api/cues/:trackId", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, cues: getHotCues(req.params.trackId) });
+});
+
+app.put("/api/cues/:trackId", (req, res) => {
+  try {
+    const { pad, timeSec, note } = req.body || {};
+    const cues = setHotCue(req.params.trackId, { pad, timeSec, note });
+    res.json({ ok: true, cues });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.delete("/api/cues/:trackId/:pad?", (req, res) => {
+  try {
+    const padParam = req.params.pad !== undefined ? req.params.pad : req.query.pad;
+    const cues = deleteHotCue(req.params.trackId, padParam !== undefined ? Number(padParam) : null);
+    res.json({ ok: true, cues });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+// 4. Per-Track Audio Memory
+app.get("/api/audio-memory/:trackId", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, memory: getTrackAudioMemory(req.params.trackId) });
+});
+
+app.put("/api/audio-memory/:trackId", async (req, res) => {
+  try {
+    let payload = req.body;
+    if (!payload || Object.keys(payload).length === 0) {
+      payload = await getStatus();
+    }
+    const memory = setTrackAudioMemory(req.params.trackId, payload);
+    res.json({ ok: true, memory });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.delete("/api/audio-memory/:trackId", (req, res) => {
+  const removed = deleteTrackAudioMemory(req.params.trackId);
+  res.json({ ok: true, removed });
+});
+
+// 5. AutoEQ Profiles
+app.get("/api/autoeq/profiles", (_req, res) => {
+  res.json({ ok: true, profiles: AUTO_EQ_PROFILES });
+});
+
+// 6. Feature Settings & Integrations (SponsorBlock, Crossfade, Vault Digger, Audio Memory, Discord RPC, ListenBrainz)
+app.get("/api/settings/features", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    ok: true,
+    settings: getFeatureSettings(),
+    integrations: integrations.getIntegrationsStatus()
+  });
+});
+
+app.post("/api/settings/features", (req, res) => {
+  try {
+    const settings = updateFeatureSettings(req.body || {});
+    integrations.onSettingsUpdated();
+    res.json({
+      ok: true,
+      settings,
+      integrations: integrations.getIntegrationsStatus()
+    });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+// 7. Smart Auto-Mixes & Vault Digger Shuffle
+app.get("/api/smart-mixes", (_req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const lib = exportLibraryState();
+    const mixes = buildSmartMixes(getHistory(500), lib.favorites, lib.playlists);
+    res.json({ ok: true, mixes });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post("/api/shuffle/vault-digger", (req, res) => {
+  try {
+    const { tracks } = req.body || {};
+    if (!Array.isArray(tracks)) return sendError(res, new Error("tracks array is required"), 400);
+    const ordered = pickVaultDiggerOrder(tracks, getHistory(500));
+    res.json({ ok: true, tracks: ordered });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+// 8. Local Sonic Analysis Flow Sequencer
+app.get("/api/sonic/features", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, features: getAllTrackFeatures() });
+});
+
+app.post("/api/sonic/flow", (req, res) => {
+  try {
+    const { tracks, mode = "arc", seedTrackId = null } = req.body || {};
+    if (!Array.isArray(tracks)) return sendError(res, new Error("tracks array is required"), 400);
+    const ordered = sequenceTracksByFlow(tracks, mode, seedTrackId);
+    res.json({ ok: true, mode, tracks: ordered });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+// 9. Liner Notes & Song Lore (MusicBrainz + Wikipedia)
+app.get("/api/lore", async (req, res) => {
+  try {
+    const id = String(req.query.id || "").trim();
+    const title = String(req.query.title || "").trim();
+    const artist = String(req.query.artist || "").trim();
+    const force = req.query.force === "1" || req.query.force === "true";
+    if (!title && !artist) return sendError(res, new Error("title or artist is required"), 400);
+    const lore = await getSongLore({ id, title, artist, force });
+    res.json({ ok: true, lore });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// 10. Hybrid Local Audio Library
+app.get("/api/local-files", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, files: listLocalFiles() });
+});
+
+app.post("/api/local-files/add", (req, res) => {
+  try {
+    const body = req.body || {};
+    let added = [];
+    if (typeof body.folder === "string" && body.folder.trim()) {
+      added = scanLocalFolder(body.folder.trim());
+    } else if (Array.isArray(body.paths)) {
+      added = addLocalFiles(body.paths);
+    } else if (typeof body.path === "string" && body.path.trim()) {
+      added = addLocalFiles([body.path.trim()]);
+    } else {
+      return sendError(res, new Error("Provide path, paths, or folder"), 400);
+    }
+    res.json({ ok: true, added, files: listLocalFiles() });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.delete("/api/local-files/:id", (req, res) => {
+  const removed = removeLocalFile(req.params.id);
+  res.json({ ok: true, removed, files: listLocalFiles() });
+});
+
+// 11. Offline YouTube Cache
+app.get("/api/offline", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    ok: true,
+    ids: listOfflineCachedIds(),
+    tracks: listOfflineCachedTracks()
+  });
+});
+
+app.post("/api/offline/cache", async (req, res) => {
+  try {
+    const { id, title, uploader, duration, durationSeconds } = req.body || {};
+    if (!id) return sendError(res, new Error("YouTube video id is required"), 400);
+    const result = await cacheYoutubeTrack(
+      id,
+      YT_CMD,
+      { title, uploader, duration, durationSeconds },
+      (pct) => broadcastSse("offline-cache-progress", { id, progress: pct })
+    );
+    broadcastSse("offline-cache-updated", { id, cached: true });
+    res.json({
+      ok: true,
+      result,
+      ids: listOfflineCachedIds(),
+      tracks: listOfflineCachedTracks()
+    });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.delete("/api/offline/:id", (req, res) => {
+  const removed = deleteOfflineCache(req.params.id);
+  if (removed) broadcastSse("offline-cache-updated", { id: req.params.id, cached: false });
+  res.json({
+    ok: true,
+    removed,
+    ids: listOfflineCachedIds(),
+    tracks: listOfflineCachedTracks()
+  });
+});
+
+// 12. Resonance Link (PC <-> Android LAN Discovery, QR Pairing, Two-Way Sync & Handoff)
+app.get("/api/link/info", async (_req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const urls = getLanUrls(PORT);
+    const primaryUrl = urls[0]?.url || `http://localhost:${PORT}`;
+    const qrSvg = generateQrSvg(primaryUrl, 220);
+    const st = await getStatus().catch(() => null);
+    res.json({
+      ok: true,
+      hostname: os.hostname(),
+      port: PORT,
+      primaryUrl,
+      urls,
+      qrSvg,
+      activeTrack: st?.meta || null,
+      playbackStatus: st?.status || "idle",
+      queueLength: serverQueue.length
+    });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get("/api/link/sync", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const lib = exportLibraryState();
+  const feats = getAllTrackFeatures();
+  res.json({
+    ok: true,
+    playlists: lib.playlists,
+    favorites: lib.favorites,
+    hotCues: getAllHotCues(),
+    trackFeatures: feats,
+    sonicFeatures: feats,
+    syncedAt: Date.now()
+  });
+});
+
+app.post("/api/link/sync", (req, res) => {
+  try {
+    const { playlists, favorites, hotCues, trackFeatures, sonicFeatures } = req.body || {};
+    const incomingFeatures = trackFeatures || sonicFeatures;
+    const mergedLib = mergeLibraryState({ playlists, favorites });
+    const mergedCues = mergeHotCues(hotCues);
+    const mergedFeatures = mergeTrackFeatures(incomingFeatures);
+    const syncedAt = Date.now();
+    broadcastSse("library-synced", { syncedAt });
+    res.json({
+      ok: true,
+      playlists: mergedLib.playlists,
+      favorites: mergedLib.favorites,
+      hotCues: mergedCues,
+      trackFeatures: mergedFeatures,
+      sonicFeatures: mergedFeatures,
+      syncedAt
+    });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.post("/api/link/command", async (req, res) => {
+  try {
+    const action = String(req.body?.action || "").trim().toLowerCase();
+    const allowed = new Set(["next", "prev", "toggle", "pause", "resume"]);
+    if (!allowed.has(action)) {
+      return sendError(res, new Error("action must be next, prev, toggle, pause, or resume"), 400);
+    }
+
+    if (action === "next" || action === "prev") {
+      let result = null;
+      let handledByServer = false;
+      if (serverQueue.length > 0) {
+        if (action === "next") {
+          serverQueueIndex = serverQueueIndex >= 0
+            ? (serverQueueIndex + 1) % serverQueue.length
+            : 0;
+        } else {
+          serverQueueIndex = serverQueueIndex > 0
+            ? serverQueueIndex - 1
+            : serverQueue.length - 1;
+        }
+        const track = serverQueue[serverQueueIndex];
+        const target = track?.url || track?.id || track?.title;
+        if (target) {
+          handledByServer = true;
+          result = await play(target).catch(() => null);
+          if (result?.meta && recordPlay(result.meta)) {
+            broadcastSse("insights-updated", { updatedAt: Date.now() });
+          }
+        }
+      }
+      broadcastSse("link-command", { action, queueIndex: serverQueueIndex, handledByServer });
+      return res.json({ ok: true, action, handledByServer, queueIndex: serverQueueIndex, result });
+    }
+
+    const st = await getStatus().catch(() => null);
+    let result = null;
+    if (action === "pause" || (action === "toggle" && st?.status === "playing")) {
+      result = await pause().catch(() => null);
+    } else if (action === "resume" || (action === "toggle" && st?.status === "paused")) {
+      result = await resume().catch(() => null);
+    } else if (action === "toggle" && serverQueue.length > 0) {
+      const idx = serverQueueIndex >= 0 && serverQueueIndex < serverQueue.length ? serverQueueIndex : 0;
+      const track = serverQueue[idx];
+      const target = track?.url || track?.id || track?.title;
+      if (target) result = await play(target).catch(() => null);
+    }
+    broadcastSse("link-command", { action, handledByServer: true });
+    return res.json({ ok: true, action, result });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.get("/api/link/handoff", async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const st = await getStatus();
+    const shouldPause = req.query.pause === "1" || req.query.pause === "true";
+    if (shouldPause && st.status === "playing") {
+      await pause().catch(() => {});
+    }
+    res.json({
+      ok: true,
+      track: st.meta,
+      position: st.position || 0,
+      durationSeconds: st.durationSeconds || null,
+      status: st.status,
+      queue: serverQueue,
+      queueIndex: serverQueueIndex,
+      audioSettings: {
+        speed: st.speed,
+        pitchCorrection: st.pitchCorrection,
+        pitchSemitones: st.pitchSemitones,
+        reverbMix: st.reverbMix,
+        reverbDecay: st.reverbDecay,
+        reverbDelay: st.reverbDelay,
+        vibe: st.vibe,
+        loudnorm: st.loudnorm,
+        autoEqProfile: st.autoEqProfile,
+        crossfeed: st.crossfeed,
+        vocalReduction: st.vocalReduction,
+        lofiCassette: st.lofiCassette,
+        orbit8d: st.orbit8d,
+        eqBands: st.eqBands,
+        eqPreset: st.eqPreset
+      }
+    });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post("/api/link/handoff", async (req, res) => {
+  try {
+    const { track, position = 0, queue, queueIndex, audioSettings, play: shouldPlay = true } = req.body || {};
+    if (Array.isArray(queue)) {
+      serverQueue = queue;
+      serverQueueIndex = typeof queueIndex === "number" ? queueIndex : 0;
+    }
+    if (audioSettings && typeof audioSettings === "object") {
+      await setAudioSettings(audioSettings).catch(() => {});
+      if (Array.isArray(audioSettings.eqBands) && audioSettings.eqBands.length === 5) {
+        await setEq({ bands: audioSettings.eqBands, preset: audioSettings.eqPreset || "custom" }).catch(() => {});
+      }
+    }
+    let playResult = null;
+    if (track && (track.id || track.url || track.title)) {
+      const target = track.url || track.id || track.title;
+      playResult = await play(target);
+      if (playResult?.meta && recordPlay(playResult.meta)) {
+        broadcastSse("insights-updated", { updatedAt: Date.now() });
+      }
+      const posNum = Number(position);
+      if (Number.isFinite(posNum) && posNum > 1) {
+        // Wait briefly for mpv to load file before seeking
+        setTimeout(() => { seek(posNum).catch(() => {}); }, 650);
+      }
+      if (shouldPlay === false) {
+        setTimeout(() => { pause().catch(() => {}); }, 800);
+      }
+    }
+    broadcastSse("link-handoff", {
+      track: playResult?.meta || track || null,
+      position: Number(position) || 0,
+      queue: serverQueue,
+      queueIndex: serverQueueIndex
+    });
+    res.json({ ok: true, result: playResult, queue: serverQueue, queueIndex: serverQueueIndex });
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
 // SPA fallback
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "..", "public", "index.html"));
 });
 
-app.listen(PORT, () => {
-  console.log(`Resonance v1.0.0 listening on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  const lan = getLanUrls(PORT)[0];
+  console.log(`Resonance v1.0.0 listening on http://localhost:${PORT}${lan ? ` (LAN: ${lan.url})` : ""}`);
 });
